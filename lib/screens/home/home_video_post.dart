@@ -143,6 +143,8 @@ class _VideoPostItemState extends State<_VideoPostItem>
   DateTime? _postCreatedAt;
   bool _postCreatedAtLoaded = false;
   bool _endTriggered = false;
+  // 28 Nov 2026 (W1): WatchedVideos.mark done for this video (after 3 s).
+  bool _markedWatched = false;
   int _loopCount = 0;
   bool _showReactionPicker = false;
 
@@ -354,7 +356,8 @@ class _VideoPostItemState extends State<_VideoPostItem>
     final viewRef = postRef.collection('views').doc(user.uid);
     // 20 Nov 2026: the profile "Window seats" tiles show a passport stamp
     // on videos I watched (window_tile.dart).
-    WatchedVideos.mark(widget.postId);
+    // 28 Nov 2026 (W1): no longer marked here (this runs as soon as the
+    // video is built) - only after 3 s of playing, see _onVideoProgress.
     try {
       final snap = await viewRef.get();
       if (!snap.exists) {
@@ -725,6 +728,17 @@ class _VideoPostItemState extends State<_VideoPostItem>
 
     final position = controller.value.position;
     final duration = controller.value.duration;
+
+    // 28 Nov 2026 (W1): "watched" = played for 3 s (or to the end of a
+    // shorter video). For You then never shows it again (home_screen.dart
+    // _mixed); a quick swipe past does not count.
+    if (!_markedWatched &&
+        (position.inMilliseconds >= 3000 ||
+            (duration.inMilliseconds > 0 &&
+                position.inMilliseconds >= duration.inMilliseconds - 200))) {
+      _markedWatched = true;
+      WatchedVideos.mark(widget.postId);
+    }
 
     if (!_endTriggered &&
         duration.inMilliseconds > 0 &&

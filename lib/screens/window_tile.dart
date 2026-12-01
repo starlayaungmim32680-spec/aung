@@ -16,15 +16,19 @@
 // back to a profile shows the stamp at once.
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'media_utils.dart';
+import 'video_call_screen.dart' show kTokenServerUrl;
+import 'worker_auth.dart';
 
 class WatchedVideos {
   WatchedVideos._();
@@ -36,10 +40,21 @@ class WatchedVideos {
   static String? _uid;
 
   // 21 Nov 2026 (Fly Mix): the watched ids are also kept ON THE PHONE
-  // (SharedPreferences, per account, newest 800), so after a restart the
-  // Home feed already knows what I have seen - no reads needed.
-  static const int _keep = 800;
+  // (SharedPreferences, per account), so after a restart the Home feed
+  // already knows what I have seen - no reads needed.
+  // 28 Nov 2026 (W1): newest 5,000 (was 800) - For You now leaves watched
+  // videos out completely, so the list must be long (~100 KB).
+  static const int _keep = 5000;
   static Timer? _saveTimer;
+
+  // 28 Nov 2026 (W3): the ids also go to the Worker (D1 table `seen`,
+  // POST /seen-add) in small batches, and a phone with an empty or old
+  // list fetches them back (POST /seen-list, at most once a day) - so a
+  // reinstall or another phone does not show watched videos again.
+  static final List<String> _pending = <String>[];
+  static Timer? _pushTimer;
+  static bool _pushing = false;
+  static const int _pushBatch = 20;
 
   static String? _me() {
     final String? uid = FirebaseAuth.instance.currentUser?.uid;
@@ -47,6 +62,8 @@ class WatchedVideos {
       // Another account signed in - forget the old one's answers.
       _uid = uid;
       _checked.clear();
+      _pending.clear();
+      _pushTimer?.cancel();
       watched.value = <String>{};
       _load(uid);
     }
@@ -61,10 +78,89 @@ class WatchedVideos {
     SharedPreferences.getInstance().then((p) {
       if (_uid != uid) return; // account changed meanwhile
       final List<String> ids = p.getStringList('watched_$uid') ?? const [];
-      if (ids.isEmpty) return;
-      watched.value = <String>{...ids, ...watched.value};
-      _checked.addAll(ids);
+      if (ids.isNotEmpty) {
+        watched.value = <String>{...ids, ...watched.value};
+        _checked.addAll(ids);
+      }
+      _pullOncePerDay(uid, p);
     }).catchError((Object _) {});
+  }
+
+  // W3: fetch my watched ids from the Worker (other phone / reinstall).
+  static Future<void> _pullOncePerDay(String uid, SharedPreferences p) async {
+    final String today = DateTime.now().toIso8601String().substring(0, 10);
+    if (p.getString('watched_pull_$uid') == today) return;
+    try {
+      final http.Response res = await http
+          .post(
+            Uri.parse('$kTokenServerUrl/seen-list'),
+            headers: {
+              ...await workerAuthHeaders(),
+              'Content-Type': 'application/json',
+            },
+            body: '{}',
+          )
+          .timeout(const Duration(seconds: 15));
+      if (_uid != uid || res.statusCode != 200) return;
+      final Object? decoded = jsonDecode(res.body);
+      final Object? raw = decoded is Map ? decoded['ids'] : null;
+      if (raw is! List) return;
+      final List<String> ids = raw.whereType<String>().toList();
+      await p.setString('watched_pull_$uid', today);
+      if (ids.isEmpty) return;
+      // Newest first from the server -> oldest first here.
+      watched.value = <String>{...ids.reversed, ...watched.value};
+      _checked.addAll(ids);
+      _save();
+    } catch (e) {
+      debugPrint('WatchedVideos: seen-list failed ($e)');
+    }
+  }
+
+  // W3: send newly watched ids to the Worker, a few at a time.
+  static void _queuePush(String postId) {
+    _pending.add(postId);
+    _pushTimer?.cancel();
+    _pushTimer = Timer(
+      Duration(seconds: _pending.length >= _pushBatch ? 0 : 20),
+      _push,
+    );
+  }
+
+  static Future<void> _push() async {
+    if (_pushing || _pending.isEmpty || _uid == null) return;
+    _pushing = true;
+    final String uid = _uid!;
+    final List<String> batch = _pending.take(100).toList();
+    bool sent = false;
+    try {
+      final http.Response res = await http
+          .post(
+            Uri.parse('$kTokenServerUrl/seen-add'),
+            headers: {
+              ...await workerAuthHeaders(),
+              'Content-Type': 'application/json',
+            },
+            body: jsonEncode({'ids': batch}),
+          )
+          .timeout(const Duration(seconds: 15));
+      if (res.statusCode != 200) throw Exception('HTTP ${res.statusCode}');
+      sent = true;
+      if (_uid == uid) {
+        _pending.removeWhere(batch.contains);
+      }
+    } catch (e) {
+      // Kept in _pending - sent with the next one I watch.
+      if (_pending.length > 500) _pending.removeRange(0, _pending.length - 500);
+      debugPrint('WatchedVideos: seen-add failed ($e)');
+    } finally {
+      _pushing = false;
+    }
+    // More piled up while sending -> send those too.
+    if (sent && _pending.length >= _pushBatch && _uid == uid) {
+      _pushTimer?.cancel();
+      _pushTimer = Timer(const Duration(seconds: 1), _push);
+    }
   }
 
   static void _save() {
@@ -88,6 +184,7 @@ class WatchedVideos {
     if (watched.value.contains(postId)) return;
     watched.value = <String>{...watched.value, postId};
     _save();
+    _queuePush(postId);
   }
 
   /// Looks it up once per app run (one small read: my own view doc).

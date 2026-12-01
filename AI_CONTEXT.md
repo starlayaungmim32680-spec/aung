@@ -50,7 +50,10 @@
 > 23:52 entry). 28 Nov 00:35: **S2 also on PROD** (`Fly-bn263312303.apk`
 > on A and B, KV `fly-feed`, Cloudinary videos left out of the list - see
 > the 28 Nov 00:35 entry). Scale plan 2: S1, S1b, S2, S4 done; S3 (hot
-> counters) open._
+> counters) open. 1 Dec 13:30: **"never show a watched video again"
+> (W1 + W2 + W3) confirmed on DEV** (`FlyDev-bn263351306.apk`); prod
+> Worker already deployed; **STILL OPEN: prod APK** (see the 1 Dec 13:30
+> entry)._
 > _Latest small update: 1 Oct 2026 — chat photos/voice notes moved from
 > Cloudinary to Bunny Storage; chat streams built once; note on networks
 > that can't reach Firestore; Messenger-style Sent/Delivered/Seen and
@@ -2706,6 +2709,52 @@ OK). Play Console: Terms URL =
 > fly-dev-worker. Test: A posts -> B pull-to-refresh at the first video ->
 > the new video is at the top. (Profile / Following still show the old
 > Cloudinary videos that cannot play - old problem, not S2.)_
+>
+> _1 Dec 2026 (13:30) - **"Never show a video I already watched" (W1 + W2
+> + W3) - DONE on DEV** (confirmed by Ko on A and B with
+> `FlyDev-bn263351306.apk`; analyze "No issues found"; 5c NEW `check for
+> new ones` True / OLD `Pull down on the first video later` False).
+> Ko's choices: (1) **option (b)** - once watched, a video NEVER comes
+> back in For You (no rewatch section); after the last unwatched video
+> comes the **"You're all caught up ✨"** page (`_CaughtUpEnd` in
+> `home_feeds.dart`; an extra last PageView page, `endPages`); (2)
+> "watched" = **3 s of playing** (or to the end of a shorter video) -
+> `home_video_post.dart` `_onVideoProgress` -> `WatchedVideos.mark`
+> (`_markedWatched`); no longer marked in `_recordView` (that runs as
+> soon as the item is built); (3) **my own videos are left out** of my
+> For You (only my fresh upload, first). **W1 (app):**
+> `home_screen.dart` `_mixed` leaves out `hidden(i)` = watched or my own
+> (not own-fresh), decided when the mix is made / an item arrives, so the
+> playing video never vanishes; an EMPTY For You still shows the normal
+> header (tabs / search / stories) with only the caught-up page below
+> (first version hid the header - Ko could not switch to Following;
+> fixed: the "Nothing here yet" text is now only for the Following tab);
+> pull-down on the caught-up page = `_refresh`. **W2 (Worker + app):**
+> the KV list keeps up to 1,000 (`FEED_POSTS_SCAN` 1000,
+> `FEED_REPOSTS_SCAN` 300, `FEED_MAX_ITEMS` 1000), `/feed` answers pages
+> of `FEED_PAGE_SIZE` 200 (`{page}` -> `{page, hasMore}`);
+> `server_feed.dart` `loadMore()` (30 s back-off after a failure);
+> `_maybeLoadMoreServer` asks for the next page when fewer than 15
+> unwatched videos are left (`_unwatchedLeft`). Cost: a rebuild reads at
+> most 1,300 docs once per 5 min for everyone (~$0.17/day with 1,000+
+> posts). **W3 (Worker + app):** D1 table **`seen`** (uid, post_id, at;
+> PK uid+post_id) in the search D1 (`SEARCH_DB` - fly-search /
+> fly-search-dev), created by `ensureSearchSchema`; `POST /seen-add {ids}`
+> (max 100, INSERT OR IGNORE, keeps newest 5,000 per account, pruned on
+> ~2% of calls) and `POST /seen-list` (newest 5,000). `window_tile.dart`
+> `WatchedVideos`: keeps newest **5,000** ids on the phone (was 800),
+> queues new ones and sends them every 20 s / 20 ids, and fetches
+> `/seen-list` at most once a day (`watched_pull_<uid>`) - so a reinstall
+> / another phone knows them. Checked in D1 console (fly-search-dev):
+> `SELECT uid, COUNT(*) AS n FROM seen GROUP BY uid;` -> 2 rows (A, B).
+> Free-plan cost: 1 D1 row written per watched video (100k rows/day
+> free). Not done: `seen` rows are not deleted when an account is
+> deleted; ids watched before this version are not uploaded. **Deployed:**
+> fly-dev-worker and **livekit-token-worker (prod)** (prod live code was
+> first checked equal to `cec92a0`; `/feed-rebuild` after deploy:
+> aung-1756e, 64 posts + 2 reposts scanned, 29 in the list). The OLD prod
+> app (`Fly-bn263312303`) keeps working with it (page 0 only). **STILL
+> OPEN: prod APK** with this code on A and B._
 >
 >
 > _Last checked against the code: 27 Sep 2026 (commit `5955a16`) — fixed

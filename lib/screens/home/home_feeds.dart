@@ -1302,3 +1302,57 @@ class _SingleVideoScreenState extends State<SingleVideoScreen> {
     );
   }
 }
+
+// 28 Nov 2026 (W1, Ko: "never show a video I already watched", option
+// (b)) - the page after the last For You video I have not watched yet:
+// watched videos are never shown again, so the feed ends here. Pull down
+// on the first video (or on this page when the feed is empty) to look
+// for new ones.
+class _CaughtUpEnd extends StatelessWidget {
+  const _CaughtUpEnd();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      color: Colors.black,
+      alignment: Alignment.center,
+      padding: const EdgeInsets.symmetric(horizontal: 32),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 84,
+            height: 84,
+            decoration: const BoxDecoration(
+              shape: BoxShape.circle,
+              gradient: LinearGradient(
+                colors: [Color(0xFF3A7BFF), Color(0xFF9B5CFF)],
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+              ),
+            ),
+            child:
+                const Icon(Icons.check_rounded, color: Colors.white, size: 46),
+          ),
+          const SizedBox(height: 22),
+          const Text(
+            "You're all caught up ✨",
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: Colors.white,
+              fontSize: 20,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 10),
+          const Text(
+            "You've watched every new video.\n"
+            'Pull down at the top later to check for new ones.',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: Colors.white70, fontSize: 14, height: 1.4),
+          ),
+        ],
+      ),
+    );
+  }
+}

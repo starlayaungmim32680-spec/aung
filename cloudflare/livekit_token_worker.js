@@ -195,6 +195,12 @@
 //                         {builtAt, items: [{kind, id, createdAtMs, score,
 //                         data}]}. 0 Firestore reads per call. See the
 //                         "For You feed, made on the server" section.
+//                         28 Nov 2026: in pages - body {page: n} (200 each),
+//                         answer adds {page, hasMore}.
+//  POST /seen-add        - (28 Nov 2026) {ids: [...]} videos I watched ->
+//                         D1 table `seen` (SEARCH_DB).
+//  POST /seen-list       - (28 Nov 2026) {ids: [...]} my watched videos,
+//                         newest first (for a reinstall / another phone).
 //  GET /feed-rebuild?token=SEARCH_ADMIN_TOKEN - rebuilds that list now and
 //                         shows it (Ko's check page). &view=1 = only show
 //                         the current list and its age, no rebuild.
@@ -462,6 +468,13 @@ export default {
     // 24 Nov 2026 (S2): the ready-made For You list (from KV).
     if (path === '/feed') {
       return handleFeed(body, env, ctx);
+    }
+    // 28 Nov 2026 (W3): videos I watched, kept per account (D1 `seen`).
+    if (path === '/seen-add') {
+      return handleSeenAdd(body, env, caller);
+    }
+    if (path === '/seen-list') {
+      return handleSeenList(env, caller);
     }
     if (path === '/search-log') {
       return handleSearchLog(body, env, caller);
@@ -2490,6 +2503,13 @@ async function ensureSearchSchema(env) {
        day TEXT NOT NULL, term TEXT NOT NULL, uid TEXT NOT NULL,
        PRIMARY KEY (day, term, uid)) WITHOUT ROWID`,
     `CREATE INDEX IF NOT EXISTS search_hits_uid ON search_hits(uid, day)`,
+    // 28 Nov 2026 (W3): the videos each person has watched (3 s or more),
+    // so For You leaves them out on every phone - also after a reinstall.
+    // POST /seen-add and /seen-list.
+    `CREATE TABLE IF NOT EXISTS seen (
+       uid TEXT NOT NULL, post_id TEXT NOT NULL, at INTEGER NOT NULL,
+       PRIMARY KEY (uid, post_id)) WITHOUT ROWID`,
+    `CREATE INDEX IF NOT EXISTS seen_uid_at ON seen(uid, at)`,
   ];
   await env.SEARCH_DB.batch(statements.map((sql) => env.SEARCH_DB.prepare(sql)));
   searchSchemaReady = true;
@@ -3467,9 +3487,16 @@ async function handleMigrateCounts(env, url) {
 // Ko's check page: GET /feed-rebuild?token=SEARCH_ADMIN_TOKEN rebuilds
 // now and shows the list (counts + the top videos).
 const FEED_KV_KEY = 'feed:v1';
-const FEED_POSTS_SCAN = 300;
-const FEED_REPOSTS_SCAN = 100;
-const FEED_MAX_ITEMS = 200;
+// 28 Nov 2026 (W2, "never show a watched video again"): the phone now
+// leaves out what I watched, so one person can use up 200 videos fast.
+// The list keeps up to 1,000, sent in pages of FEED_PAGE_SIZE ({page: n}).
+// Cost: a rebuild reads at most FEED_POSTS_SCAN + FEED_REPOSTS_SCAN docs
+// (once per 5 min for everyone, not per user) - with 1,000+ posts that
+// is ~288k Firestore reads a day (~$0.17/day). Raise both when users grow.
+const FEED_POSTS_SCAN = 1000;
+const FEED_REPOSTS_SCAN = 300;
+const FEED_MAX_ITEMS = 1000;
+const FEED_PAGE_SIZE = 200;
 const FEED_STALE_MS = 10 * 60 * 1000;
 const FEED_MIN_REBUILD_MS = 60 * 1000;
 // 26 Nov 2026: a NEW post rebuilds unless the list is younger than this
@@ -3662,7 +3689,15 @@ async function handleFeed(body, env, ctx) {
     } else if (Date.now() - Number(feed.builtAt || 0) > FEED_STALE_MS) {
       ctx.waitUntil(feedRebuildSoon(env));
     }
-    return new Response(JSON.stringify({ builtAt: feed.builtAt, items: feed.items }), {
+    // 28 Nov 2026 (W2): pages of FEED_PAGE_SIZE - {page: 0} first, then
+    // the phone asks for the next one while hasMore is true.
+    const page = Math.max(0, Math.min(50, parseInt(body && body.page, 10) || 0));
+    const start = page * FEED_PAGE_SIZE;
+    const pageItems = feed.items.slice(start, start + FEED_PAGE_SIZE);
+    const hasMore = start + FEED_PAGE_SIZE < feed.items.length;
+    return new Response(JSON.stringify({
+      builtAt: feed.builtAt, page, hasMore, items: pageItems,
+    }), {
       headers: {
         'Content-Type': 'application/json',
         'Cache-Control': 'no-store',
@@ -3670,6 +3705,67 @@ async function handleFeed(body, env, ctx) {
     });
   } catch (err) {
     return jsonResponse({ error: `feed failed: ${err.message}` }, 500);
+  }
+}
+
+// ---------------------------------------------------------------------
+// Watched videos per account (28 Nov 2026, W3)
+// ---------------------------------------------------------------------
+// The phone keeps the ids of videos I watched (3 s or more) and leaves
+// them out of For You (home_screen.dart). It also sends them here, in
+// small batches, so a reinstall or another phone knows them too. Table
+// `seen` in the search D1 (SEARCH_DB), created by ensureSearchSchema.
+// Cost: 1 D1 row written per watched video (free plan: 100k rows a day);
+// /seen-list is asked at most once a day per phone.
+const SEEN_ADD_MAX = 100;
+const SEEN_KEEP = 5000;
+const SEEN_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
+// POST /seen-add {ids: [postId, ...]} (up to SEEN_ADD_MAX).
+async function handleSeenAdd(body, env, caller) {
+  if (!env.SEARCH_DB) return jsonResponse({ error: 'no database' }, 503);
+  if (!caller || !isSafeUid(caller.uid)) {
+    return jsonResponse({ error: 'Sign in first' }, 401);
+  }
+  const ids = (Array.isArray(body && body.ids) ? body.ids : [])
+    .filter((id) => typeof id === 'string' && SEEN_ID_RE.test(id))
+    .slice(0, SEEN_ADD_MAX);
+  if (ids.length === 0) return jsonResponse({ ok: true, added: 0 });
+  try {
+    await ensureSearchSchema(env);
+    const now = Date.now();
+    const insert = env.SEARCH_DB.prepare(
+      'INSERT OR IGNORE INTO seen (uid, post_id, at) VALUES (?1, ?2, ?3)');
+    await env.SEARCH_DB.batch(ids.map((id) => insert.bind(caller.uid, id, now)));
+    // Now and then keep only the newest SEEN_KEEP per account.
+    if (Math.random() < 0.02) {
+      await env.SEARCH_DB.prepare(
+        `DELETE FROM seen WHERE uid = ?1 AND at < (
+           SELECT at FROM seen WHERE uid = ?1
+           ORDER BY at DESC LIMIT 1 OFFSET ?2)`,
+      ).bind(caller.uid, SEEN_KEEP).run();
+    }
+    return jsonResponse({ ok: true, added: ids.length });
+  } catch (err) {
+    return jsonResponse({ error: `seen-add failed: ${err.message}` }, 500);
+  }
+}
+
+// POST /seen-list - my watched ids, newest first (up to SEEN_KEEP).
+async function handleSeenList(env, caller) {
+  if (!env.SEARCH_DB) return jsonResponse({ error: 'no database' }, 503);
+  if (!caller || !isSafeUid(caller.uid)) {
+    return jsonResponse({ error: 'Sign in first' }, 401);
+  }
+  try {
+    await ensureSearchSchema(env);
+    const rows = await env.SEARCH_DB.prepare(
+      'SELECT post_id FROM seen WHERE uid = ?1 ORDER BY at DESC LIMIT ?2',
+    ).bind(caller.uid, SEEN_KEEP).all();
+    const ids = ((rows && rows.results) || []).map((r) => r.post_id);
+    return jsonResponse({ ok: true, ids });
+  } catch (err) {
+    return jsonResponse({ error: `seen-list failed: ${err.message}` }, 500);
   }
 }
 

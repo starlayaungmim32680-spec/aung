@@ -70,43 +70,91 @@ class ServerFeed {
   int _generation = 0;
   bool _disposed = false;
 
+  // 28 Nov 2026 (W2): the Worker sends the list in pages of 200. Home asks
+  // for the next page when few videos I have not watched are left.
+  int _page = 0;
+  bool _hasMore = false;
+  bool _loadingMore = false;
+  DateTime? _retryAfter;
+  bool get hasMore => _hasMore;
+  bool get isLoadingMore => _loadingMore;
+
+  Future<({List<ServerFeedItem> list, bool hasMore})> _fetch(
+      int page, bool fresh) async {
+    final http.Response res = await http
+        .post(
+          Uri.parse('$kTokenServerUrl/feed'),
+          headers: {
+            ...await workerAuthHeaders(),
+            'Content-Type': 'application/json',
+          },
+          body: jsonEncode({'fresh': fresh, 'page': page}),
+        )
+        .timeout(Duration(seconds: fresh ? 20 : 10));
+    if (res.statusCode != 200) {
+      throw Exception('HTTP ${res.statusCode}');
+    }
+    final Object? decoded = jsonDecode(res.body);
+    final Object? raw = decoded is Map ? decoded['items'] : null;
+    if (raw is! List) throw const FormatException('no items');
+    final List<ServerFeedItem> list = [];
+    for (final Object? r in raw) {
+      final ServerFeedItem? item = ServerFeedItem.fromJson(r);
+      if (item != null) list.add(item);
+    }
+    final bool more = decoded is Map && decoded['hasMore'] == true;
+    return (list: list, hasMore: more);
+  }
+
   /// [fresh] (26 Nov 2026, pull-to-refresh): the Worker rebuilds the list
   /// first if it is over a minute old, so a video someone just posted is
   /// in it (before, the list could be up to 5 minutes behind).
+  /// Always starts again from page 0.
   Future<void> refresh({bool fresh = false}) async {
     final int gen = ++_generation;
+    _loadingMore = false;
     try {
-      final http.Response res = await http
-          .post(
-            Uri.parse('$kTokenServerUrl/feed'),
-            headers: {
-              ...await workerAuthHeaders(),
-              'Content-Type': 'application/json',
-            },
-            body: jsonEncode({'fresh': fresh}),
-          )
-          .timeout(Duration(seconds: fresh ? 20 : 10));
+      final result = await _fetch(0, fresh);
       if (_disposed || gen != _generation) return;
-      if (res.statusCode != 200) {
-        throw Exception('HTTP ${res.statusCode}');
-      }
-      final Object? decoded = jsonDecode(res.body);
-      final Object? raw = decoded is Map ? decoded['items'] : null;
-      if (raw is! List) throw const FormatException('no items');
-      final List<ServerFeedItem> list = [];
-      for (final Object? r in raw) {
-        final ServerFeedItem? item = ServerFeedItem.fromJson(r);
-        if (item != null) list.add(item);
-      }
-      if (list.isEmpty) throw StateError('empty list');
+      if (result.list.isEmpty) throw StateError('empty list');
       failed = false;
-      items.value = list;
+      _page = 0;
+      _hasMore = result.hasMore;
+      items.value = result.list;
     } catch (e) {
       if (_disposed || gen != _generation) return;
       failed = items.value.isEmpty;
       debugPrint('ServerFeed: refresh failed (fresh: $fresh, $e)');
     } finally {
       if (!_disposed && gen == _generation) loaded.value = true;
+    }
+  }
+
+  /// 28 Nov 2026 (W2): the next page, added at the end (no duplicates).
+  Future<void> loadMore() async {
+    if (_loadingMore || !_hasMore || failed) return;
+    // After a failed try, wait a bit (Home asks on every rebuild).
+    if (_retryAfter != null && DateTime.now().isBefore(_retryAfter!)) return;
+    _loadingMore = true;
+    final int gen = _generation;
+    try {
+      final result = await _fetch(_page + 1, false);
+      if (_disposed || gen != _generation) return;
+      final Set<String> known = {
+        for (final ServerFeedItem i in items.value) '${i.isRepost}_${i.id}',
+      };
+      final List<ServerFeedItem> added = [
+        for (final ServerFeedItem i in result.list)
+          if (!known.contains('${i.isRepost}_${i.id}')) i,
+      ];
+      _page++;
+      _hasMore = result.hasMore;
+      if (added.isNotEmpty) items.value = [...items.value, ...added];
+    } catch (e) {
+      _retryAfter = DateTime.now().add(const Duration(seconds: 30));
+      debugPrint('ServerFeed: next page failed ($e)');
+    } finally {
+      if (gen == _generation) _loadingMore = false;
     }
   }
 

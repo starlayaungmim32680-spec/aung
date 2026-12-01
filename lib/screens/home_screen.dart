@@ -202,14 +202,28 @@ class _HomeScreenState extends State<HomeScreen> {
           l, (i) => (i.isRepost ? i.sharedByUserId : i.originalUserId) ?? '');
     }
 
+    // 28 Nov 2026 (W1, Ko: "never show a video I already watched" -
+    // option (b): never again, not even after everything is watched):
+    // For You = only videos I have NOT watched (3 s or more, see
+    // WatchedVideos); after the last one comes the "You're all caught
+    // up" page (_CaughtUpEnd). My own videos are left out too (only my
+    // fresh upload is shown, first). Decided when the mix is made / a
+    // video arrives, so a video I am watching never disappears under my
+    // finger.
+    bool hidden(_FeedItem i) =>
+        !ownFresh(i) &&
+        (watched.contains(i.postId) ||
+            (i.isRepost ? i.sharedByUserId == me : i.originalUserId == me));
+
     if (_mixOrder.isEmpty) {
-      _mixOrder.addAll(ranked(items).map((i) => i.feedKey));
+      _mixOrder
+          .addAll(ranked(items.where((i) => !hidden(i))).map((i) => i.feedKey));
       if (_mixOrder.isNotEmpty) _firstMix = false;
     } else {
       _mixOrder.removeWhere((k) => !byKey.containsKey(k));
       final Set<String> known = _mixOrder.toSet();
-      for (final _FeedItem i
-          in ranked(items.where((i) => !known.contains(i.feedKey)))) {
+      for (final _FeedItem i in ranked(
+          items.where((i) => !known.contains(i.feedKey) && !hidden(i)))) {
         if (ownFresh(i)) {
           _mixOrder.insert(0, i.feedKey);
         } else {
@@ -217,7 +231,35 @@ class _HomeScreenState extends State<HomeScreen> {
         }
       }
     }
+    _postIdOfKey
+      ..clear()
+      ..addAll({for (final String k in _mixOrder) k: byKey[k]!.postId});
     return [for (final String k in _mixOrder) byKey[k]!];
+  }
+
+  // Feed key -> post id of what is in the order (filled by _mixed).
+  final Map<String, String> _postIdOfKey = {};
+
+  /// How many videos I have NOT watched yet are left in the For You order
+  /// - goes down as I watch.
+  int get _unwatchedLeft {
+    final Set<String> w = WatchedVideos.watched.value;
+    int n = 0;
+    for (final String k in _mixOrder) {
+      if (!w.contains(_postIdOfKey[k])) n++;
+    }
+    return n;
+  }
+
+  // 28 Nov 2026 (W2): fewer than this many unwatched videos left -> ask
+  // the Worker for its next page of 200.
+  static const int _serverMoreBelow = 15;
+  void _maybeLoadMoreServer() {
+    if (!_fromServer || !_server.hasMore || _server.isLoadingMore) return;
+    if (_unwatchedLeft >= _serverMoreBelow) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _server.loadMore();
+    });
   }
 
   Set<String> _followingIds = {};
@@ -331,7 +373,11 @@ class _HomeScreenState extends State<HomeScreen> {
   // Next page of both lists (S1) - called near the end of the feed.
   // S2: the server list comes whole (~200 videos), no pages.
   void _loadMore() {
-    if (_fromServer) return;
+    if (_fromServer) {
+      // 28 Nov 2026 (W2): the next server page, if there is one.
+      _server.loadMore();
+      return;
+    }
     _posts.loadMore();
     _reposts.loadMore();
   }
@@ -613,8 +659,19 @@ class _HomeScreenState extends State<HomeScreen> {
             );
           }
 
+          // W1: For You leaves out what I watched and my own videos - if
+          // nothing is left, the feed below is just the "all caught up"
+          // page (endPages), under the normal header (tabs / search /
+          // stories stay), and pull-down on it looks for new videos.
+          // 30 Nov 2026: was an early return here that also hid the
+          // header - Ko could not switch to Following.
+
           // S1: too few videos left to swipe -> next page on our own.
           _maybeAutoLoad(visibleItems.length);
+          // W2: few unwatched videos left -> the Worker's next page.
+          if (!_followingOnly) _maybeLoadMoreServer();
+          // W1: For You ends with the "all caught up" page.
+          final int endPages = _followingOnly ? 0 : 1;
 
           // Header (search bar/tabs/bell/stories/live) gets its own
           // fixed area at the top, and the video feed gets the rest -
@@ -686,7 +743,10 @@ class _HomeScreenState extends State<HomeScreen> {
                 ],
               ),
               Expanded(
-                child: visibleItems.isEmpty
+                // 30 Nov 2026 (W1): an empty For You is NOT this text -
+                // it goes to the PageView below, which then has only the
+                // "all caught up" page (pull down there = new videos).
+                child: visibleItems.isEmpty && _followingOnly
                     ? const Center(
                         child: Padding(
                           padding: EdgeInsets.all(32),
@@ -709,7 +769,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         child: PageView.builder(
                           controller: _pageController,
                           scrollDirection: Axis.vertical,
-                          itemCount: slots.length,
+                          itemCount: slots.length + endPages,
                           onPageChanged: (index) {
                             // Track whether the feed is scrolled to its
                             // very first video, for the Back-button
@@ -730,6 +790,9 @@ class _HomeScreenState extends State<HomeScreen> {
                             if (index >= slots.length - kFeedLoadMoreAhead) {
                               _loadMore();
                             }
+                            // W2: few videos I have not watched left ->
+                            // the Worker's next page (For You).
+                            if (!_followingOnly) _maybeLoadMoreServer();
                             // Preloading only makes sense for actual
                             // videos - a shelf slot has no single video
                             // of its own.
@@ -760,6 +823,11 @@ class _HomeScreenState extends State<HomeScreen> {
                             VideoPreloadCache.evictExcept(keep);
                           },
                           itemBuilder: (context, index) {
+                            // W1: after the last video I have not
+                            // watched - "You're all caught up".
+                            if (index >= slots.length) {
+                              return const _CaughtUpEnd();
+                            }
                             final List<int>? shelfRealIndices =
                                 slots.shelfAt(index);
                             if (shelfRealIndices != null) {
