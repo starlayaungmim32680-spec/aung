@@ -66,6 +66,13 @@
 > `FlyDev-bn263352100.apk`, PROD `Fly-bn263352244.apk`, rules published
 > on both, see the 1 Dec 23:28 entry. Scale plan 2: S1, S1b, S2, S3
 > (views), S4 done; reactions still +1 per tap (S3b, only if needed)._
+> _2 Dec 2026 00:18: **bug hunt** - Ko asked for weaknesses / bugs only
+> (Play checklist postponed). 9 bugs found, listed in §6 To-do "Bug hunt
+> 2 Dec 2026". **Bug 2 FIXED** (post owner could set any count / hand
+> the post to another userId / swap a checked video) - `firestore.rules`
+> only, published on fly-dev AND aung-1756e, tested by Ko on both apps,
+> no APK. See the 2 Dec 00:18 entry. Next: bug 1 (emails readable by
+> everyone)._
 > _Latest small update: 1 Oct 2026 — chat photos/voice notes moved from
 > Cloudinary to Bunny Storage; chat streams built once; note on networks
 > that can't reach Firestore; Messenger-style Sent/Delivered/Seen and
@@ -2869,6 +2876,26 @@ OK). Play Console: Terms URL =
 > fly-dev-worker. Reactions (reactionCount) are still +1 per tap in a
 > batch - make them S3b the same way only if they ever get hot._
 >
+> _2 Dec 2026 (00:18) - **Bug 2: post owner could change counts /
+> owner / video - FIXED** (rules only, no APK; confirmed by Ko on DEV and
+> PROD: upload, own like/unlike, save/remove, comment add/delete, others'
+> like/save/share all OK). Before: the owner branch of posts `update` had
+> no field limits, so the owner could write any `viewCount` /
+> `reactionCount` / ... (cheating For You's popular score - the 1 Dec
+> "no app can change viewCount" was NOT true for the owner), change
+> `userId` (post shows as someone else's), swap `videoUrl` /
+> `bunnyVideoId` after the Worker's video re-check, and `create` could
+> start with big counts. Now: new helper **`postCountFields()`**
+> (viewCount, reactionCount, commentCount, saveCount, shareCount,
+> lastCommentId); posts `create` may not contain them; the owner branch
+> of `update` may not change them, may not change `userId`, and may not
+> change `videoUrl` / `bunnyVideoId` once `videoReady` is true (missing
+> = true). The owner's own like / save / comment still work through the
+> `*CountStep` lines; `syncVideoReady` (videoReady only) still works.
+> Live-vs-repo check (§7 step 2) done first on both projects - identical.
+> Not covered: the owner can still re-`set` `createdAt` (bump a post to
+> "fresh") - small, later if needed._
+>
 >
 > _Last checked against the code: 27 Sep 2026 (commit `5955a16`) — fixed
 > the nav-bar description, package list and feature list, and added Sky
@@ -4753,6 +4780,54 @@ unanswered):
      with at least 12 testers for 14 days in a row before production.)
   3. Can Ko find 12 closed-testing testers (friends / family with a
      Gmail account)?
+
+**Bug hunt 2 Dec 2026 (Ko: "find bugs only"; Play Console / Bunny card /
+Workers Paid moved AFTER these).** Found by reading the code (not yet
+reproduced on a phone). Order agreed: 2 -> 1 -> 4+3 -> 5 -> 6.
+  B1. **Emails readable by everyone (privacy, Play Data safety).**
+      `main.dart` `_ensureUserDoc` + `profile_screen.dart` (~1435) write
+      `email` on `users/{uid}`, and rules `users` = `allow read: if
+      signedIn()` (includes LIST - one query = every email + fcmToken).
+      Worse: `post_upload_manager.dart` writes `userEmail` on EVERY post
+      and reposts copy it (`home_video_post.dart` ~1109), so anyone who
+      can see a video can read its owner's email; several screens use it
+      as a fallback name (`fallbackEmail`). Live / story / comment names
+      fall back to the email's local part. Fix = app (stop writing,
+      never show), a Worker migration that removes `email` / `userEmail`
+      from old docs, then rules refuse them; maybe split users get/list.
+  B2. ~~Post owner could set counts / userId / swap video~~ - **FIXED
+      2 Dec 2026** (rules, both projects, see the 2 Dec 00:18 entry).
+  B3. **Views lost if the app closes within 20 s** - `WatchedVideos.
+      _pending` is memory only; the id is already in the saved watched
+      list, so `mark()` never sends it again -> the view (S3) and the D1
+      `seen` row are lost for good. Fix: keep `_pending` in
+      SharedPreferences, push on app pause, resend at start.
+  B4. **3-second rule bypass** - `_recordView()` writes `views/{me}` as
+      soon as the video item is BUILT (even a 1 s swipe past); later the
+      profile tile's `WatchedVideos.check()` finds that doc and calls
+      `mark()` -> +1 view, passport stamp and hidden from For You for a
+      video never really watched. Fix: write the views doc in the same
+      place as `mark()` (after 3 s).
+  B5. **`/seen-add` takes any post id** - 100 ids per call, each new one
+      = +1 view, also private posts the caller can't see; new accounts =
+      unlimited fake views. Fix: per-uid daily cap in D1 and/or check the
+      ids exist (and are 'everyone' or allowed) before counting.
+  B6. **`/upload-video` has no limit** - any signed-in account can upload
+      without end (Bunny encoding ~$0.05/min, balance small, no
+      auto-recharge = all videos stop at $0); uploads never turned into a
+      post have no owner record, so Delete account can't remove them.
+      Fix: per-uid daily upload cap + record uid -> videoId in D1.
+  B7. **Delete account half-done on a network drop** - Bunny files are
+      deleted FIRST, then posts one by one; a failure in between leaves a
+      live account with dead videos and a cleared watched list.
+  B8. **Notification spam** - `users/{uid}/notifications` create only
+      checks `fromId == me`: anyone (even someone I blocked) can drop any
+      text into my notifications.
+  B9. (known) coins `+10` per write with no count limit = endless coins;
+      `supporters` amounts written freely by the sender - To-do 1e.
+  Small: `flushViewCounts` can count twice if Firestore wrote but the
+  answer failed to parse (very rare); admin token in the URL of
+  `/view-flush` / `/feed-rebuild` (stays in browser history).
 
 **Scale plan 2 - millions of users (Ko asked 21 Nov 2026; nothing built
 yet, one step at a time, DEV first):** rough cost per DAILY active user

@@ -54,6 +54,15 @@ service cloud.firestore {
               'limitedReason', 'appealStatus', 'appealedAt'];
     }
 
+    // 2 Dec 2026 (bug 2): the number fields of a post. Only the
+    // *CountStep rules (exactly +-1 with my own doc) and the Worker
+    // (viewCount, service account) may change them - never the owner's
+    // plain update, and a new post may not start with them.
+    function postCountFields() {
+      return ['viewCount', 'reactionCount', 'commentCount', 'saveCount',
+              'shareCount', 'lastCommentId'];
+    }
+
     // 30 Oct 2026 (strikes): true while the Worker has turned off posting
     // for me - moderationStrikes/{uid}.postBanUntil is in the future (set
     // when Ko removes my content on /admin: 2 strikes in 90 days = 7 days,
@@ -348,17 +357,29 @@ service cloud.firestore {
       // set by the Worker, /report). Nobody but the Worker may set those
       // report fields, and the owner can't change the audience of a
       // hidden / limited post (that would undo it).
+      // 2 Dec 2026 (bug 2): a new post starts with NO count fields - the
+      // counts only ever come from the step rules below / the Worker.
       allow create: if signedIn()
         && request.resource.data.userId == request.auth.uid
         && request.resource.data.get('audience', 'everyone')
              in ['everyone', 'followers', 'friends', 'only_me']
         && !request.resource.data.keys().hasAny(reportFields())
+        && !request.resource.data.keys().hasAny(postCountFields())
         && !postingBanned();
       allow update: if signedIn() && (
         (resource.data.userId == request.auth.uid
           && request.resource.data.get('audience', 'everyone')
                in ['everyone', 'followers', 'friends', 'only_me']
           && !changedKeys().hasAny(reportFields())
+          // 2 Dec 2026 (bug 2): the owner may not touch the counts, may
+          // not hand the post to someone else (userId), and may not swap
+          // the video once it is ready (the Worker's video re-check ran
+          // on the old one). The owner's own like / save / comment still
+          // works - those go through the *CountStep lines below.
+          && !changedKeys().hasAny(postCountFields())
+          && !changedKeys().hasAny(['userId'])
+          && (resource.data.get('videoReady', true) != true
+              || !changedKeys().hasAny(['videoUrl', 'bunnyVideoId']))
           && ((resource.data.get('hiddenByReports', false) != true
               && resource.data.get('limitedByReports', false) != true)
             || !changedKeys().hasAny(['audience'])))
