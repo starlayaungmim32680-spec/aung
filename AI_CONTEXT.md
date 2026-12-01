@@ -53,7 +53,10 @@
 > counters) open. 1 Dec 13:30: **"never show a watched video again"
 > (W1 + W2 + W3) confirmed on DEV** (`FlyDev-bn263351306.apk`) and **on
 > PROD** (`Fly-bn263351335.apk` on A and B, prod Worker deployed, D1
-> `seen` filling) - see the 1 Dec 13:30 and 14:00 entries._
+> `seen` filling) - see the 1 Dec 13:30 and 14:00 entries. 1 Dec 15:03:
+> **old Cloudinary videos hidden everywhere** (feeds, Shorts, own and
+> other profiles, reposts; data NOT deleted) - DEV `FlyDev-bn263351424.apk`
+> and PROD `Fly-bn263351446.apk` on A and B, see the 1 Dec 15:03 entry._
 > _Latest small update: 1 Oct 2026 — chat photos/voice notes moved from
 > Cloudinary to Bunny Storage; chat streams built once; note on networks
 > that can't reach Firestore; Messenger-style Sent/Delivered/Seen and
@@ -2766,6 +2769,29 @@ OK). Play Console: Terms URL =
 > the `seen` table was created by the Worker and sync works. Prod For You
 > has only ~29 playable videos, so A and B soon reach the "You're all
 > caught up" page - expected (option (b))._
+>
+> _1 Dec 2026 (15:03) - **Old Cloudinary videos hidden everywhere - DONE**
+> (confirmed by Ko on DEV and PROD, A and B). The Cloudinary account is
+> disabled, so every `res.cloudinary.com` video showed "Couldn't load".
+> Ko chose option (a): hide them for **everyone, the owner too**, and
+> **do not delete** any Firestore data (a later clean-up / re-upload is
+> still possible). Code: `video_upload_service.dart` has
+> `kDeadVideoHosts = ['res.cloudinary.com']` and `isDeadVideoUrl(url)`;
+> `isVideoVisibleTo()` now returns false for a dead URL first, so every
+> screen that already used it (home feed pagers, Following, public
+> profile posts) drops them. Extra filters with `isDeadVideoUrl`: home
+> pager reposts (`home_screen.dart`), Shorts reposts
+> (`home/home_feeds.dart`), own Profile posts + reposts
+> (`profile_screen.dart`, also 3 `withOpacity` -> `withValues(alpha:)`),
+> public profile reposts (`public_profile_screen.dart`). The Worker
+> already skips them in the For You list (`FEED_DEAD_VIDEO_HOSTS`, 28 Nov).
+> Profile post counts now count only playable videos. Builds:
+> `FlyDev-bn263351424.apk` (no change seen on DEV - it has no Cloudinary
+> videos, no regressions) and `Fly-bn263351446.apk` (`--flavor prod`,
+> 222.7 s, 5a clean first try; no new text so no 5c pair - checked on
+> the phones: no dead tiles on own / other profiles, tiles open the
+> right video, For You + Following fine). No Worker or rules change.
+> **Next:** delete the D1 `seen` rows when an account is deleted._
 >
 >
 > _Last checked against the code: 27 Sep 2026 (commit `5955a16`) — fixed

@@ -20,6 +20,7 @@ import 'sky_pass.dart';
 import 'pass_scanner_screen.dart' show openPassScanner;
 import '../app_config.dart';
 import 'window_tile.dart';
+import 'video_upload_service.dart' show isDeadVideoUrl;
 
 class ProfileScreen extends StatelessWidget {
   const ProfileScreen({super.key});
@@ -138,7 +139,7 @@ class ProfileScreen extends StatelessWidget {
                     style: TextStyle(
                         color: ok
                             ? Colors.redAccent
-                            : Colors.redAccent.withOpacity(0.35))),
+                            : Colors.redAccent.withValues(alpha: 0.35))),
               );
             },
           ),
@@ -725,8 +726,17 @@ class ProfileScreen extends StatelessWidget {
                     .where('sharedBy', isEqualTo: user?.uid)
                     .snapshots(),
                 builder: (context, repostSnapshot) {
-                  final ownDocs = snapshot.data?.docs ?? [];
-                  final repostDocs = repostSnapshot.data?.docs ?? [];
+                  // 1 Dec 2026: old Cloudinary videos cannot play - left
+                  // out (isDeadVideoUrl), the same as UserVideoFeedScreen,
+                  // so a tapped index still matches.
+                  final ownDocs = (snapshot.data?.docs ?? [])
+                      .where((d) => !isDeadVideoUrl(
+                          (d.data() as Map<String, dynamic>)['videoUrl']))
+                      .toList();
+                  final repostDocs = (repostSnapshot.data?.docs ?? [])
+                      .where((d) => !isDeadVideoUrl(
+                          (d.data() as Map<String, dynamic>)['videoUrl']))
+                      .toList();
                   final int postCount = ownDocs.length;
 
                   // Combined grid: own uploads + videos this user shared
@@ -1031,11 +1041,11 @@ class _SkyNoteBubbleState extends State<SkyNoteBubble>
         constraints: const BoxConstraints(maxWidth: 220),
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
         decoration: BoxDecoration(
-          color: Colors.white.withOpacity(0.08),
+          color: Colors.white.withValues(alpha: 0.08),
           borderRadius: BorderRadius.circular(20),
           border: Border.all(
             color: isLive
-                ? const Color(0xFF35E1E8).withOpacity(0.6)
+                ? const Color(0xFF35E1E8).withValues(alpha: 0.6)
                 : Colors.white24,
           ),
         ),

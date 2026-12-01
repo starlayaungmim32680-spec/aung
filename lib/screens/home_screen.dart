@@ -33,7 +33,7 @@ import 'media_utils.dart';
 import 'data_saver_hls.dart';
 import 'moderation_service.dart';
 import 'video_preload_cache.dart';
-import 'video_upload_service.dart' show isVideoVisibleTo;
+import 'video_upload_service.dart' show isDeadVideoUrl, isVideoVisibleTo;
 import 'post_audience.dart';
 import 'report_sheet.dart';
 import 'report_review.dart';
@@ -524,8 +524,11 @@ class _HomeScreenState extends State<HomeScreen> {
           final repostDocs = fromServer
               ? const <QueryDocumentSnapshot<Map<String, dynamic>>>[]
               : _reposts.docs.value
-                  .where((d) => !deleted
-                      .contains((d.data()['originalPostId'] as String?) ?? ''))
+                  .where((d) =>
+                      !deleted.contains(
+                          (d.data()['originalPostId'] as String?) ?? '') &&
+                      // 1 Dec 2026: shares of old Cloudinary videos.
+                      !isDeadVideoUrl(d.data()['videoUrl']))
                   .toList();
           // S2: the server list (Everyone posts + reposts).
           final List<ServerFeedItem> serverItems = fromServer

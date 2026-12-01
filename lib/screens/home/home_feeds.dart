@@ -259,7 +259,11 @@ class _ShortsScreenState extends State<ShortsScreen> {
                         d.data() as Map<String, dynamic>,
                         FirebaseAuth.instance.currentUser?.uid))
                     .map((d) => _FeedItem.post(d)),
-                ...repostDocs.map((d) => _FeedItem.repost(d)),
+                ...repostDocs
+                    // 1 Dec 2026: shares of old Cloudinary videos.
+                    .where((d) => !isDeadVideoUrl(
+                        (d.data() as Map<String, dynamic>)['videoUrl']))
+                    .map((d) => _FeedItem.repost(d)),
               ]..sort((a, b) => b.createdAt.compareTo(a.createdAt));
 
               // Never show reels from accounts you've blocked, nor (30 Oct

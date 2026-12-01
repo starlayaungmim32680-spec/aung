@@ -75,7 +75,24 @@ Future<void> syncVideoReady(DocumentReference ref, String bunnyVideoId) async {
 // post_audience.dart) - a Friends / Followers & Friends / Only me video is
 // hidden from people it isn't meant for. Stories have no audience field,
 // so they stay visible to everyone as before.
+// 1 Dec 2026 (Ko chose "hide them everywhere"): videos still hosted on
+// Cloudinary cannot play any more - that account is disabled (see
+// AI_CONTEXT, Cloudinary -> Bunny migration) and the files cannot be
+// downloaded to move them. They are hidden on every screen, for everyone
+// (also on the owner's own profile), but NOT deleted: if Cloudinary is
+// ever reactivated, empty this list and they all come back. The Worker
+// leaves them out of For You the same way (FEED_DEAD_VIDEO_HOSTS).
+const List<String> kDeadVideoHosts = ['res.cloudinary.com'];
+
+bool isDeadVideoUrl(Object? url) {
+  final String u = url is String ? url : '';
+  return u.isNotEmpty && kDeadVideoHosts.any(u.contains);
+}
+
 bool isVideoVisibleTo(Map<String, dynamic> data, String? myUid) {
+  // 1 Dec 2026: videos that can no longer play are hidden everywhere,
+  // for everyone (see isDeadVideoUrl).
+  if (isDeadVideoUrl(data['videoUrl'])) return false;
   if (!canSeeAudience(data, myUid)) return false;
   if (data['videoFailed'] != true) return true;
   return myUid != null && data['userId'] == myUid;

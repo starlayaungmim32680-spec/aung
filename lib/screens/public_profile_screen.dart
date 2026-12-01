@@ -13,7 +13,7 @@ import '../app_config.dart';
 import 'presence_badge.dart';
 import '../block_service.dart';
 import '../friend_service.dart';
-import 'video_upload_service.dart' show isVideoVisibleTo;
+import 'video_upload_service.dart' show isDeadVideoUrl, isVideoVisibleTo;
 import 'post_audience.dart' show postsOfUserQuery;
 import 'report_sheet.dart';
 import 'account_closed.dart' show isAccountClosed;
@@ -142,7 +142,12 @@ class PublicProfileScreen extends StatelessWidget {
                           .where((d) => isVideoVisibleTo(
                               d.data() as Map<String, dynamic>, viewerId))
                           .toList();
-                      final repostDocs = repostSnapshot.data?.docs ?? [];
+                      // 1 Dec 2026: shares of old Cloudinary videos cannot
+                      // play - left out (isDeadVideoUrl).
+                      final repostDocs = (repostSnapshot.data?.docs ?? [])
+                          .where((d) => !isDeadVideoUrl(
+                              (d.data() as Map<String, dynamic>)['videoUrl']))
+                          .toList();
                       final int postCount = ownDocs.length;
 
                       // Combined grid: this user's own uploads + videos they
