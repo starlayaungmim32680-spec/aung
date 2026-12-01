@@ -198,7 +198,10 @@
 //                         28 Nov 2026: in pages - body {page: n} (200 each),
 //                         answer adds {page, hasMore}.
 //  POST /seen-add        - (28 Nov 2026) {ids: [...]} videos I watched ->
-//                         D1 table `seen` (SEARCH_DB).
+//                         D1 table `seen` (SEARCH_DB). 1 Dec 2026 (S3):
+//                         also THE view counter - a new row = +1 in
+//                         `view_pending`, added to posts.viewCount by the
+//                         Cron Trigger every 5 min (flushViewCounts).
 //  POST /seen-list       - (28 Nov 2026) {ids: [...]} my watched videos,
 //                         newest first (for a reinstall / another phone).
 //                         My `seen` rows are deleted with my account by
@@ -261,7 +264,13 @@ export default {
   // 24 Nov 2026 (S2): Cron Trigger (Settings -> Triggers, every 5 min)
   // rebuilds the For You list in KV.
   async scheduled(event, env, ctx) {
-    if (env.FEED_KV) ctx.waitUntil(feedRebuildSoon(env));
+    // 1 Dec 2026 (S3): FIRST add the views counted in D1 to the posts,
+    // THEN rebuild For You - the rebuild is the heavy part, and if it
+    // runs out of CPU the views are already done.
+    ctx.waitUntil((async () => {
+      if (env.SEARCH_DB) await flushViewCounts(env);
+      if (env.FEED_KV) await feedRebuildSoon(env);
+    })());
   },
 
   async fetch(request, env, ctx) {
@@ -386,6 +395,15 @@ export default {
     if (request.method === 'GET' && url.pathname === '/feed-rebuild') {
       return handleFeedRebuildPage(env, url);
     }
+    // 1 Dec 2026 (S3): Ko's check - add the pending views to the posts
+    // NOW (same as the Cron Trigger) and show the result / the error.
+    if (request.method === 'GET' && url.pathname === '/view-flush') {
+      const token = url.searchParams.get('token') || '';
+      if (!env.SEARCH_ADMIN_TOKEN || token !== env.SEARCH_ADMIN_TOKEN) {
+        return new Response('Not allowed', { status: 403 });
+      }
+      return jsonResponse(await flushViewCounts(env));
+    }
     if (request.method === 'GET' && url.pathname === '/admin-auth-config') {
       return handleAdminAuthConfig(env, url);
     }
@@ -475,7 +493,7 @@ export default {
     }
     // 28 Nov 2026 (W3): videos I watched, kept per account (D1 `seen`).
     if (path === '/seen-add') {
-      return handleSeenAdd(body, env, caller);
+      return handleSeenAdd(body, env, caller, ctx);
     }
     if (path === '/seen-list') {
       return handleSeenList(env, caller);
@@ -2517,6 +2535,11 @@ async function ensureSearchSchema(env) {
        uid TEXT NOT NULL, post_id TEXT NOT NULL, at INTEGER NOT NULL,
        PRIMARY KEY (uid, post_id)) WITHOUT ROWID`,
     `CREATE INDEX IF NOT EXISTS seen_uid_at ON seen(uid, at)`,
+    // 1 Dec 2026 (S3, hot counters): views counted here, not on the post.
+    // n = new views of that post not yet added to its Firestore viewCount;
+    // the Cron Trigger adds them every 5 minutes (flushViewCounts).
+    `CREATE TABLE IF NOT EXISTS view_pending (
+       post_id TEXT PRIMARY KEY, n INTEGER NOT NULL) WITHOUT ROWID`,
   ];
   await env.SEARCH_DB.batch(statements.map((sql) => env.SEARCH_DB.prepare(sql)));
   searchSchemaReady = true;
@@ -3732,7 +3755,7 @@ const SEEN_KEEP = 5000;
 const SEEN_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
 // POST /seen-add {ids: [postId, ...]} (up to SEEN_ADD_MAX).
-async function handleSeenAdd(body, env, caller) {
+async function handleSeenAdd(body, env, caller, ctx) {
   if (!env.SEARCH_DB) return jsonResponse({ error: 'no database' }, 503);
   if (!caller || !isSafeUid(caller.uid)) {
     return jsonResponse({ error: 'Sign in first' }, 401);
@@ -3746,7 +3769,20 @@ async function handleSeenAdd(body, env, caller) {
     const now = Date.now();
     const insert = env.SEARCH_DB.prepare(
       'INSERT OR IGNORE INTO seen (uid, post_id, at) VALUES (?1, ?2, ?3)');
-    await env.SEARCH_DB.batch(ids.map((id) => insert.bind(caller.uid, id, now)));
+    const results = await env.SEARCH_DB.batch(
+      ids.map((id) => insert.bind(caller.uid, id, now)));
+    // 1 Dec 2026 (S3): a row that is really NEW = this person's first
+    // watch (3 s+) of that video = 1 view. Counted in view_pending; the
+    // Cron Trigger adds it to the post's viewCount (flushViewCounts), so
+    // a viral post gets ONE Firestore write per 5 minutes, not one per view.
+    const fresh = ids.filter((_, i) => (results[i]?.meta?.changes || 0) > 0);
+    if (fresh.length > 0) {
+      const bump = env.SEARCH_DB.prepare(
+        `INSERT INTO view_pending (post_id, n) VALUES (?1, 1)
+         ON CONFLICT(post_id) DO UPDATE SET n = n + 1`);
+      await env.SEARCH_DB.batch(fresh.map((id) => bump.bind(id)));
+      viewFlushSoon(env, ctx);
+    }
     // Now and then keep only the newest SEEN_KEEP per account.
     if (Math.random() < 0.02) {
       await env.SEARCH_DB.prepare(
@@ -3758,6 +3794,104 @@ async function handleSeenAdd(body, env, caller) {
     return jsonResponse({ ok: true, added: ids.length });
   } catch (err) {
     return jsonResponse({ error: `seen-add failed: ${err.message}` }, 500);
+  }
+}
+
+// S3 (1 Dec 2026): adds view_pending to each post's viewCount. Runs
+// (a) from the Cron Trigger (every 5 min, BEFORE the For You rebuild, so
+// a rebuild that runs out of CPU can't stop it), (b) from /seen-add at
+// most once a minute per Worker copy (so views arrive even if the Cron
+// run is cut short) and (c) from Ko's GET /view-flush check page.
+// Safe when two runs overlap: the rows are TAKEN atomically first
+// (DELETE ... RETURNING), so each view is written once. One Firestore
+// batchWrite of up to VIEW_FLUSH_MAX "viewCount += n" transforms - each
+// write on its own, so a deleted post (NOT_FOUND) does not stop the
+// others. If Firestore fails, the taken amounts are put back. The service
+// account bypasses the rules; the app can't change viewCount at all.
+const VIEW_FLUSH_MAX = 400;
+const VIEW_FLUSH_EVERY_MS = 60 * 1000;
+let viewFlushLastAt = 0;
+
+// From /seen-add: flush in the background at most once a minute here.
+function viewFlushSoon(env, ctx) {
+  if (!ctx || Date.now() - viewFlushLastAt < VIEW_FLUSH_EVERY_MS) return;
+  viewFlushLastAt = Date.now();
+  ctx.waitUntil(flushViewCounts(env));
+}
+
+async function flushViewCounts(env) {
+  if (!env.SEARCH_DB || !env.FIREBASE_PROJECT_ID) return { skipped: true };
+  viewFlushLastAt = Date.now();
+  let rows = [];
+  try {
+    await ensureSearchSchema(env);
+    rows = ((await env.SEARCH_DB.prepare(
+      `DELETE FROM view_pending WHERE post_id IN (
+         SELECT post_id FROM view_pending LIMIT ?1)
+       RETURNING post_id, n`,
+    ).bind(VIEW_FLUSH_MAX).all()).results || [])
+      .filter((r) => Number(r.n) > 0 && SEEN_ID_RE.test(String(r.post_id)));
+  } catch (err) {
+    console.log('flushViewCounts take failed', err.message);
+    return { error: err.message };
+  }
+  if (rows.length === 0) return { flushed: 0 };
+
+  const putBack = async (list) => {
+    if (list.length === 0) return;
+    const add = env.SEARCH_DB.prepare(
+      `INSERT INTO view_pending (post_id, n) VALUES (?1, ?2)
+       ON CONFLICT(post_id) DO UPDATE SET n = n + ?2`);
+    try {
+      await env.SEARCH_DB.batch(
+        list.map((r) => add.bind(r.post_id, Number(r.n))));
+    } catch (err) {
+      console.log('flushViewCounts put-back failed', err.message);
+    }
+  };
+
+  try {
+    const dbToken = await getGoogleAccessToken(env, DATASTORE_SCOPE);
+    const response = await fetch(`${firestoreBase(env)}:batchWrite`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${dbToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        writes: rows.map((r) => ({
+          transform: {
+            document: fsDocName(env, `posts/${r.post_id}`),
+            fieldTransforms: [{
+              fieldPath: 'viewCount',
+              increment: { integerValue: String(Number(r.n)) },
+            }],
+          },
+          currentDocument: { exists: true },
+        })),
+      }),
+    });
+    if (!response.ok) {
+      throw new Error(`batchWrite failed: ${await response.text()}`);
+    }
+    const out = await response.json();
+    const status = Array.isArray(out.status) ? out.status : [];
+    let written = 0;
+    let dropped = 0;
+    const retry = [];
+    rows.forEach((r, i) => {
+      const code = status[i]?.code || 0;
+      // 0 = written; 5 NOT_FOUND / 9 FAILED_PRECONDITION = post deleted.
+      if (code === 0) written++;
+      else if (code === 5 || code === 9) dropped++;
+      else retry.push(r);
+    });
+    await putBack(retry);
+    return { flushed: written, dropped, retry: retry.length };
+  } catch (err) {
+    console.log('flushViewCounts failed', err.message);
+    await putBack(rows);
+    return { error: err.message };
   }
 }
 

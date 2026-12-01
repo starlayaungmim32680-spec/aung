@@ -150,16 +150,10 @@ service cloud.firestore {
           || (after == before - 1 && exists(mine) && !existsAfter(mine)));
     }
 
-    // 19 Nov 2026 (view count): a post's viewCount may only go up by
-    // exactly 1, in the same batch that creates MY first
-    // posts/{postId}/views/{me} doc - so nobody can fake the count.
-    function viewCountStep(postId) {
-      let before = resource.data.get('viewCount', 0);
-      let after = request.resource.data.get('viewCount', 0);
-      let mine = /databases/$(database)/documents/posts/$(postId)/views/$(request.auth.uid);
-      return changedKeys().hasOnly(['viewCount'])
-        && after == before + 1 && !exists(mine) && existsAfter(mine);
-    }
+    // 1 Dec 2026 (S3, hot counters): viewCount is written ONLY by the
+    // Worker now (D1 view_pending -> every 5 min). The old viewCountStep
+    // (app adds +1 with its first views doc) is gone, so no app can
+    // change viewCount at all.
 
     // 22 Nov 2026 (S1b, counts on the post): saveCount moves by exactly 1
     // in the same batch that creates / deletes MY posts/{postId}/saves/{me}.
@@ -373,8 +367,7 @@ service cloud.firestore {
         // comment / reply reactions.)
         // 19 Nov 2026: private reactions - only the count, by exactly 1.
         || (canSeePost(resource.data) && reactionCountStep(postId))
-        // 19 Nov 2026: view count - +1 with my first view doc.
-        || (canSeePost(resource.data) && viewCountStep(postId))
+        // (1 Dec 2026, S3: the viewCount line is gone - Worker only.)
         // 22 Nov 2026 (S1b): save / share / comment counts, by exactly 1.
         || (canSeePost(resource.data) && saveCountStep(postId))
         || (canSeePost(resource.data) && shareCountStep(postId))
@@ -407,12 +400,12 @@ service cloud.firestore {
       // "who viewed" comes only from the Worker's /post-viewers (opt-in
       // View history), so not even the owner may list views directly.
       // A new doc must raise the post's count by 1 in the same batch.
+      // 1 Dec 2026 (S3): EXCEPT views - my views doc is written alone now
+      // (the Worker counts the view, see above).
       match /views/{viewerId} {
         allow get: if isMe(viewerId);
         allow list: if false;
-        allow create: if isMe(viewerId)
-          && postNumAfter(postId, 'viewCount')
-               == postNumBefore(postId, 'viewCount') + 1;
+        allow create: if isMe(viewerId) && canSeePostId(postId);
         allow update: if isMe(viewerId);
         allow delete: if false;
       }

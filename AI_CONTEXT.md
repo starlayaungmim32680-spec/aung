@@ -60,7 +60,12 @@
 > 1 Dec 20:25: **Delete account now also deletes my D1 `seen` rows**
 > (Worker `/seen-clear`, both Workers deployed) + **account switch shows
 > the right watched list** - DEV `FlyDev-bn263351611.apk`, PROD
-> `Fly-bn263351703.apk`, see the 1 Dec 20:25 entry._
+> `Fly-bn263351703.apk`, see the 1 Dec 20:25 entry. 1 Dec 23:28: **S3
+> hot counters (views) DONE on DEV and PROD** - viewCount is counted in
+> D1 by the Worker and added to the post in batches; DEV
+> `FlyDev-bn263352100.apk`, PROD `Fly-bn263352244.apk`, rules published
+> on both, see the 1 Dec 23:28 entry. Scale plan 2: S1, S1b, S2, S3
+> (views), S4 done; reactions still +1 per tap (S3b, only if needed)._
 > _Latest small update: 1 Oct 2026 — chat photos/voice notes moved from
 > Cloudinary to Bunny Storage; chat streams built once; note on networks
 > that can't reach Firestore; Messenger-style Sent/Delivered/Seen and
@@ -2831,6 +2836,39 @@ OK). Play Console: Terms URL =
 > Not covered: the public `/delete-account` web form (Ko deletes those
 > by hand - also run `DELETE FROM seen WHERE uid = '<uid>'` in D1 then)._
 >
+> _1 Dec 2026 (23:28) - **S3 hot counters for VIEWS - DONE** (DEV and
+> PROD, confirmed by Ko: views appear, `view_pending` empties). Problem:
+> every view was a batch "my views doc + posts.viewCount +1" - one
+> Firestore doc takes only ~1 write/s, so a viral post would fail.
+> Now: (1) the app writes ONLY `posts/{id}/views/{me}` (View history +
+> passport stamp; `home_video_post.dart` `_recordView`). (2) A view is
+> counted when I have watched 3 s: the ids already go to `/seen-add`
+> (W3); every row that is really NEW in D1 `seen` = +1 in the new D1
+> table **`view_pending(post_id, n)`** (created by ensureSearchSchema).
+> (3) `flushViewCounts(env)` TAKES the rows atomically (`DELETE ...
+> RETURNING`, so two runs never count twice), writes them with ONE
+> Firestore `:batchWrite` of `viewCount += n` transforms (up to 400,
+> `currentDocument.exists`, each write on its own; NOT_FOUND = post
+> deleted, dropped), and puts the amounts back if Firestore fails. It
+> runs from the Cron Trigger (now FIRST, before the For You rebuild - the
+> first version ran them side by side and the flush never happened,
+> probably the rebuild used up the free-plan CPU), from `/seen-add` at
+> most once a minute per Worker copy (`viewFlushSoon`), and from Ko's
+> check page **`GET /view-flush?token=SEARCH_ADMIN_TOKEN`** (shows
+> `{flushed, dropped, retry}` or `{error}`). (4) `firestore.rules`:
+> `viewCountStep` removed - no app can change viewCount any more; views
+> doc create = `isMe && canSeePostId`. Published on fly-dev and
+> aung-1756e. Notes: a view now needs 3 s of watching (was: as soon as
+> the video was built); numbers can lag up to ~1-5 min; a person whose
+> `seen` row was pruned (5,000 kept) can count once more on a re-watch;
+> people who viewed before 28 Nov (no `seen` row) count once more -
+> both tiny. Do NOT run the old migrate-counts for viewCount (it would
+> reset it to the number of views docs). Builds: DEV
+> `FlyDev-bn263352100.apk` (211.3 s), PROD `Fly-bn263352244.apk`
+> (315.5 s); no new text, so no 5c pair. Cron `*/5 * * * *` checked on
+> fly-dev-worker. Reactions (reactionCount) are still +1 per tap in a
+> batch - make them S3b the same way only if they ever get hot._
+>
 >
 > _Last checked against the code: 27 Sep 2026 (commit `5955a16`) — fixed
 > the nav-bar description, package list and feature list, and added Sky
@@ -4740,7 +4778,8 @@ Workers, D1, storage are small IF the reads are fixed. Steps:
       (FeedMix-style score) every few minutes and caches it (KV / Cache
       API); the app pages through it -> Firestore reads ~0 for the feed,
       and new videos reach everyone, not only the newest 100.
-  S3. Hot counters: one Firestore doc takes ~1 write/s sustained; a viral
+  S3. **Views DONE on DEV + PROD 1 Dec 2026** (see the 1 Dec 23:28 entry;
+      reactions = S3b, later if needed). Was: Hot counters: one Firestore doc takes ~1 write/s sustained; a viral
       post breaks that. Count views / likes in the Worker (D1 or Durable
       Object) and write the totals to the post every ~minute.
   S4. **App part DONE on DEV 23 Nov 2026** (data saver, see the 23 Nov

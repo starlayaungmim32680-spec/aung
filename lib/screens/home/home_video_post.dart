@@ -361,13 +361,13 @@ class _VideoPostItemState extends State<_VideoPostItem>
     try {
       final snap = await viewRef.get();
       if (!snap.exists) {
-        // 19 Nov 2026: my first view + the post's viewCount +1 in ONE
-        // batch (firestore.rules viewCountStep) - the app shows the
-        // number, it no longer downloads the whole viewers list.
-        final WriteBatch batch = FirebaseFirestore.instance.batch();
-        batch.set(viewRef, {'createdAt': FieldValue.serverTimestamp()});
-        batch.update(postRef, {'viewCount': FieldValue.increment(1)});
-        await batch.commit();
+        // 1 Dec 2026 (S3, hot counters): only MY views doc (for View
+        // history and the passport stamp). The post's viewCount is no
+        // longer touched by the app - the Worker counts a view when I
+        // have watched 3 s (WatchedVideos -> /seen-add -> D1) and adds
+        // the views to the post every 5 minutes, so a viral video never
+        // hits Firestore's ~1 write/s per doc limit.
+        await viewRef.set({'createdAt': FieldValue.serverTimestamp()});
       }
     } catch (_) {
       // Ignore view-tracking errors so playback is never affected.
