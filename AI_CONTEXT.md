@@ -51,9 +51,9 @@
 > on A and B, KV `fly-feed`, Cloudinary videos left out of the list - see
 > the 28 Nov 00:35 entry). Scale plan 2: S1, S1b, S2, S4 done; S3 (hot
 > counters) open. 1 Dec 13:30: **"never show a watched video again"
-> (W1 + W2 + W3) confirmed on DEV** (`FlyDev-bn263351306.apk`); prod
-> Worker already deployed; **STILL OPEN: prod APK** (see the 1 Dec 13:30
-> entry)._
+> (W1 + W2 + W3) confirmed on DEV** (`FlyDev-bn263351306.apk`) and **on
+> PROD** (`Fly-bn263351335.apk` on A and B, prod Worker deployed, D1
+> `seen` filling) - see the 1 Dec 13:30 and 14:00 entries._
 > _Latest small update: 1 Oct 2026 — chat photos/voice notes moved from
 > Cloudinary to Bunny Storage; chat streams built once; note on networks
 > that can't reach Firestore; Messenger-style Sent/Delivered/Seen and
@@ -2755,6 +2755,17 @@ OK). Play Console: Terms URL =
 > aung-1756e, 64 posts + 2 reposts scanned, 29 in the list). The OLD prod
 > app (`Fly-bn263312303`) keeps working with it (page 0 only). **STILL
 > OPEN: prod APK** with this code on A and B._
+>
+> _1 Dec 2026 (14:00) - **"Never show a watched video again" on PROD -
+> DONE** (confirmed by Ko on A and B). `Fly-bn263351335.apk` (`--flavor
+> prod`, 329 s; 5a: the first Remove-Item hit locked `.dex` files, the
+> second one after 5 s worked; 5c `check for new ones` True, `seen-add
+> failed` True, `Pull down on the first video later` False), installed
+> as an Update on A and B. D1 console on **fly-search** (prod): `SELECT
+> uid, COUNT(*) AS n FROM seen GROUP BY uid;` -> 2 rows (A and B), so
+> the `seen` table was created by the Worker and sync works. Prod For You
+> has only ~29 playable videos, so A and B soon reach the "You're all
+> caught up" page - expected (option (b))._
 >
 >
 > _Last checked against the code: 27 Sep 2026 (commit `5955a16`) — fixed
