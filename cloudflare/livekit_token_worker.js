@@ -201,6 +201,10 @@
 //                         D1 table `seen` (SEARCH_DB).
 //  POST /seen-list       - (28 Nov 2026) {ids: [...]} my watched videos,
 //                         newest first (for a reinstall / another phone).
+//                         My `seen` rows are deleted with my account by
+//                         /search-sync-me (1 Dec 2026).
+//  POST /seen-clear      - (1 Dec 2026) deletes all my `seen` rows (called
+//                         by Delete account just before user.delete()).
 //  GET /feed-rebuild?token=SEARCH_ADMIN_TOKEN - rebuilds that list now and
 //                         shows it (Ko's check page). &view=1 = only show
 //                         the current list and its age, no rebuild.
@@ -475,6 +479,9 @@ export default {
     }
     if (path === '/seen-list') {
       return handleSeenList(env, caller);
+    }
+    if (path === '/seen-clear') {
+      return handleSeenClear(env, caller);
     }
     if (path === '/search-log') {
       return handleSearchLog(body, env, caller);
@@ -2749,10 +2756,12 @@ async function handleSearchSyncMe(env, caller) {
     if (fields === null) {
       // Account deleted (profile_screen.dart calls this right after
       // removing users/{uid}): drop my name AND my posts from search.
+      // 1 Dec 2026: also my watched-videos list (table `seen`, W3).
       await env.SEARCH_DB.batch([
         env.SEARCH_DB.prepare('DELETE FROM users WHERE uid = ?1').bind(caller.uid),
         env.SEARCH_DB.prepare('DELETE FROM posts WHERE owner_id = ?1').bind(caller.uid),
         env.SEARCH_DB.prepare('DELETE FROM search_hits WHERE uid = ?1').bind(caller.uid),
+        env.SEARCH_DB.prepare('DELETE FROM seen WHERE uid = ?1').bind(caller.uid),
       ]);
       return jsonResponse({ removed: true });
     }
@@ -3717,6 +3726,7 @@ async function handleFeed(body, env, ctx) {
 // `seen` in the search D1 (SEARCH_DB), created by ensureSearchSchema.
 // Cost: 1 D1 row written per watched video (free plan: 100k rows a day);
 // /seen-list is asked at most once a day per phone.
+// Delete account: /search-sync-me deletes all my `seen` rows (1 Dec 2026).
 const SEEN_ADD_MAX = 100;
 const SEEN_KEEP = 5000;
 const SEEN_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
@@ -3766,6 +3776,25 @@ async function handleSeenList(env, caller) {
     return jsonResponse({ ok: true, ids });
   } catch (err) {
     return jsonResponse({ error: `seen-list failed: ${err.message}` }, 500);
+  }
+}
+
+// POST /seen-clear (1 Dec 2026) - delete ALL my watched ids. The app's
+// Delete account calls it right before user.delete() (after it stopped
+// sending new ids), so it does not depend on users/{uid} being gone the
+// way /search-sync-me does. Only the caller's own rows.
+async function handleSeenClear(env, caller) {
+  if (!env.SEARCH_DB) return jsonResponse({ skipped: 'no database' });
+  if (!caller || !isSafeUid(caller.uid)) {
+    return jsonResponse({ error: 'Sign in first' }, 401);
+  }
+  try {
+    await ensureSearchSchema(env);
+    const r = await env.SEARCH_DB.prepare('DELETE FROM seen WHERE uid = ?1')
+      .bind(caller.uid).run();
+    return jsonResponse({ ok: true, deleted: r.meta?.changes || 0 });
+  } catch (err) {
+    return jsonResponse({ error: `seen-clear failed: ${err.message}` }, 500);
   }
 }
 

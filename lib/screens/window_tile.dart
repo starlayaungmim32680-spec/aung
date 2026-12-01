@@ -71,7 +71,17 @@ class WatchedVideos {
   }
 
   /// Called once at app start (main), never waits for anything.
-  static void warmUp() => _me();
+  // 1 Dec 2026: also follows sign-in changes. Before, the list switched
+  // only when a video was marked, so after signing out and into another
+  // (or a brand-new) account Home still hid the OLD account's watched
+  // videos - a new account saw "You're all caught up" at once. This
+  // listener is added before runApp, so it runs before Home is rebuilt
+  // for the new account.
+  static StreamSubscription<User?>? _authSub;
+  static void warmUp() {
+    _me();
+    _authSub ??= FirebaseAuth.instance.authStateChanges().listen((_) => _me());
+  }
 
   static void _load(String? uid) {
     if (uid == null) return;
@@ -84,6 +94,46 @@ class WatchedVideos {
       }
       _pullOncePerDay(uid, p);
     }).catchError((Object _) {});
+  }
+
+  /// Delete account (1 Dec 2026): stop sending watched ids, then delete
+  /// all of mine on the Worker (POST /seen-clear) and on this phone. Must
+  /// run BEFORE user.delete() - it needs my sign-in token. Before, ids
+  /// still waiting for the 20 s timer were sent AFTER the server had
+  /// cleaned up, so a deleted account's rows stayed in D1. Best-effort.
+  static Future<void> forgetForDeletedAccount() async {
+    final String? uid = FirebaseAuth.instance.currentUser?.uid;
+    _pushTimer?.cancel();
+    _pending.clear();
+    _saveTimer?.cancel();
+    watched.value = <String>{};
+    _checked.clear();
+    // Wait for a send that is already on its way, so it can't land after
+    // the clean-up below.
+    for (int i = 0; i < 30 && _pushing; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    try {
+      await http
+          .post(
+            Uri.parse('$kTokenServerUrl/seen-clear'),
+            headers: {
+              ...await workerAuthHeaders(),
+              'Content-Type': 'application/json',
+            },
+            body: '{}',
+          )
+          .timeout(const Duration(seconds: 10));
+    } catch (e) {
+      debugPrint('WatchedVideos: seen-clear failed ($e)');
+    }
+    if (uid != null) {
+      try {
+        final SharedPreferences p = await SharedPreferences.getInstance();
+        await p.remove('watched_$uid');
+        await p.remove('watched_pull_$uid');
+      } catch (_) {}
+    }
   }
 
   // W3: fetch my watched ids from the Worker (other phone / reinstall).

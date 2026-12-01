@@ -56,7 +56,11 @@
 > `seen` filling) - see the 1 Dec 13:30 and 14:00 entries. 1 Dec 15:03:
 > **old Cloudinary videos hidden everywhere** (feeds, Shorts, own and
 > other profiles, reposts; data NOT deleted) - DEV `FlyDev-bn263351424.apk`
-> and PROD `Fly-bn263351446.apk` on A and B, see the 1 Dec 15:03 entry._
+> and PROD `Fly-bn263351446.apk` on A and B, see the 1 Dec 15:03 entry.
+> 1 Dec 20:25: **Delete account now also deletes my D1 `seen` rows**
+> (Worker `/seen-clear`, both Workers deployed) + **account switch shows
+> the right watched list** - DEV `FlyDev-bn263351611.apk`, PROD
+> `Fly-bn263351703.apk`, see the 1 Dec 20:25 entry._
 > _Latest small update: 1 Oct 2026 — chat photos/voice notes moved from
 > Cloudinary to Bunny Storage; chat streams built once; note on networks
 > that can't reach Firestore; Messenger-style Sent/Delivered/Seen and
@@ -2792,6 +2796,40 @@ OK). Play Console: Terms URL =
 > the phones: no dead tiles on own / other profiles, tiles open the
 > right video, For You + Following fine). No Worker or rules change.
 > **Next:** delete the D1 `seen` rows when an account is deleted._
+>
+> _1 Dec 2026 (20:25) - **Delete account also deletes my watched list
+> (D1 `seen`) + account-switch fix - DONE** (confirmed by Ko on DEV and
+> PROD with throw-away accounts, D1 console before/after).
+> (1) First try (Worker only): `/search-sync-me` got `DELETE FROM seen
+> WHERE uid = ?1` in its "account deleted" batch - it did NOT work on its
+> own (the row stayed), because it only runs when `users/{uid}` is
+> already gone, and ids still waiting for the 20 s push timer could be
+> sent AFTER the clean-up. Kept as an extra safety net.
+> (2) The real fix: new Worker route **`POST /seen-clear`**
+> (`handleSeenClear`) - deletes all of the CALLER's `seen` rows, no other
+> checks. App: `WatchedVideos.forgetForDeletedAccount()`
+> (`window_tile.dart`) stops the push timer, clears `_pending`, waits for
+> a send already on its way, calls `/seen-clear`, then removes
+> `watched_<uid>` / `watched_pull_<uid>` from SharedPreferences.
+> `profile_screen.dart` Delete account calls it right after
+> `_deleteMyBunnyMedia()` (token still valid). 5c string:
+> `seen-clear failed`.
+> (3) Bug found while testing: after Sign out -> sign in / sign up on the
+> SAME app run, Home still used the OLD account's watched list (it only
+> switched when a video was marked), so a brand-new account saw "You're
+> all caught up" at once. Fix: `WatchedVideos.warmUp()` now also listens
+> to `FirebaseAuth.authStateChanges()` and switches the list at once
+> (listener added before runApp, so it runs before Home rebuilds).
+> Builds: DEV `FlyDev-bn263351611.apk` (344.8 s, 5c True), PROD
+> `Fly-bn263351703.apk` (339.8 s, 5c True). Tests: DEV `fly-search-dev`
+> 3 rows -> 2 after Delete account (`0CqE5KPx...` gone); PROD
+> `fly-search` 3 rows -> 2 (`vRkPzdgY...`, 21 rows, gone). The old
+> leftover row of the first DEV test was deleted by hand (`DELETE FROM
+> seen WHERE uid LIKE 'fecrXsMJ1xbo%'` - tip: use LIKE with the start of
+> a uid read from a photo, 0/O and 1/l are easy to mix up). Both Workers
+> (`fly-dev-worker`, `livekit-token-worker`) deployed with this code.
+> Not covered: the public `/delete-account` web form (Ko deletes those
+> by hand - also run `DELETE FROM seen WHERE uid = '<uid>'` in D1 then)._
 >
 >
 > _Last checked against the code: 27 Sep 2026 (commit `5955a16`) — fixed

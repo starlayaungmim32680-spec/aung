@@ -248,6 +248,11 @@ class ProfileScreen extends StatelessWidget {
       // stops because of this.
       await _deleteMyBunnyMedia();
 
+      // 1 Dec 2026: my watched-videos list (D1 `seen`, W3) - stop sending
+      // new ids first, then delete them all on the Worker and on this
+      // phone (window_tile.dart). Best-effort, never stops the delete.
+      await WatchedVideos.forgetForDeletedAccount();
+
       // Posts store their owner as `userId` (see upload_screen.dart). This
       // used to query a non-existent `ownerId` field, so a deleted
       // account's videos were silently left behind in everyone's feed.
