@@ -158,11 +158,11 @@ class _CommentsSheetState extends State<_CommentsSheet> {
       final String name =
           (data?['displayName'] as String?)?.trim().isNotEmpty == true
               ? data!['displayName']
-              : (email?.split('@').first ?? 'User');
+              : 'Fly user'; // 2 Dec 2026 (B1): never from email
       final String photo = (data?['photoUrl'] as String?) ?? '';
       return {'name': name, 'photo': photo};
     } catch (_) {
-      return {'name': email?.split('@').first ?? 'User', 'photo': ''};
+      return {'name': 'Fly user', 'photo': ''};
     }
   }
 

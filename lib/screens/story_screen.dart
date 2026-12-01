@@ -301,7 +301,7 @@ Future<void> addStory(BuildContext context) async {
     final String userName =
         (pdata?['displayName'] as String?)?.trim().isNotEmpty == true
             ? pdata!['displayName']
-            : (user.email?.split('@').first ?? 'User');
+            : 'Fly user'; // 2 Dec 2026 (B1): never from email
     final String userPhoto = (pdata?['photoUrl'] as String?) ?? '';
 
     final now = DateTime.now();
@@ -1804,7 +1804,7 @@ class _UserStoriesPageState extends State<_UserStoriesPage>
       final String myName =
           (pdata?['displayName'] as String?)?.trim().isNotEmpty == true
               ? pdata!['displayName']
-              : (user.email?.split('@').first ?? 'User');
+              : 'Fly user'; // 2 Dec 2026 (B1): never from email
       final String myPhoto = (pdata?['photoUrl'] as String?) ?? '';
 
       await FirebaseFirestore.instance

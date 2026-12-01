@@ -638,7 +638,6 @@ class ProfileScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final user = FirebaseAuth.instance.currentUser;
-    final String email = user?.email ?? 'Unknown user';
     return Scaffold(
       backgroundColor: Colors.black,
       // The AppBar takes the top colour of the sky under it (Sky Pass),
@@ -709,11 +708,14 @@ class ProfileScreen extends StatelessWidget {
           final Map<String, dynamic>? profile =
               profileSnapshot.data?.data() as Map<String, dynamic>?;
 
-          // Use saved name, or fall back to the part before "@" in the email
+          // Use the saved name. 2 Dec 2026 (B1): never the email's first
+          // part any more - it was also the starting text of Edit profile,
+          // so one tap on Save made it public. main.dart gives every
+          // account a "flyer123456" name, so this fallback is rare.
           final String displayName =
               (profile?['displayName'] as String?)?.trim().isNotEmpty == true
                   ? profile!['displayName']
-                  : (email.contains('@') ? email.split('@').first : email);
+                  : 'Fly user';
           final String? photoUrl = profile?['photoUrl'] as String?;
           final String? skyNoteText = profile?['skyNoteText'] as String?;
           final DateTime? skyNoteCreatedAt =
@@ -845,7 +847,15 @@ class ProfileScreen extends StatelessWidget {
                                         MaterialPageRoute(
                                           builder: (context) =>
                                               EditProfileScreen(
-                                            currentName: displayName,
+                                            // 2 Dec 2026 (B1): the SAVED
+                                            // name only - never the "Fly
+                                            // user" placeholder (one Save
+                                            // made it the real name).
+                                            currentName:
+                                                (profile?['displayName']
+                                                            as String?)
+                                                        ?.trim() ??
+                                                    '',
                                             currentPhotoUrl: photoUrl,
                                           ),
                                         ),
@@ -1432,7 +1442,8 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
       await FirebaseFirestore.instance.collection('users').doc(user.uid).set({
         'displayName': _nameController.text.trim(),
         'photoUrl': photoUrl ?? '',
-        'email': user.email,
+        // 2 Dec 2026 (B1): no 'email' on users/{uid} - every signed-in
+        // user can read that doc.
       }, SetOptions(merge: true));
 
       if (mounted) {

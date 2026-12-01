@@ -902,7 +902,7 @@ class _VideoPostItemState extends State<_VideoPostItem>
     final String myName =
         (data?['displayName'] as String?)?.trim().isNotEmpty == true
             ? data!['displayName']
-            : (user.email?.split('@').first ?? 'Someone');
+            : 'Fly user'; // 2 Dec 2026 (B1): never from email
     final String myPhoto = (data?['photoUrl'] as String?) ?? '';
 
     await FirebaseFirestore.instance
@@ -1067,7 +1067,8 @@ class _VideoPostItemState extends State<_VideoPostItem>
 
       // Look up the sharer's own display name + photo so their account is
       // clearly visible ("<name> shared this") wherever the repost appears.
-      String sharedByName = widget.userEmail;
+      // 2 Dec 2026 (B1): never the original owner's email.
+      String sharedByName = 'Fly user';
       String sharedByPhoto = '';
       try {
         final myProfile = await FirebaseFirestore.instance
@@ -1078,7 +1079,7 @@ class _VideoPostItemState extends State<_VideoPostItem>
         sharedByName =
             (data?['displayName'] as String?)?.trim().isNotEmpty == true
                 ? data!['displayName']
-                : (user.email?.split('@').first ?? 'Someone');
+                : 'Fly user'; // 2 Dec 2026 (B1): never from email
         sharedByPhoto = (data?['photoUrl'] as String?) ?? '';
       } catch (_) {
         // Keep the fallback name above
@@ -1106,7 +1107,7 @@ class _VideoPostItemState extends State<_VideoPostItem>
           'filterType': widget.filterType,
           'textOverlays': widget.textOverlays.map((o) => o.toMap()).toList(),
           'effectsBaked': widget.effectsBaked,
-          'userEmail': widget.userEmail,
+          // 2 Dec 2026 (B1): reposts no longer copy the owner's email.
           'note': note,
           'createdAt': FieldValue.serverTimestamp(),
         }, SetOptions(merge: true));

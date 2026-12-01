@@ -123,7 +123,8 @@ class _GoLiveScreenState extends State<GoLiveScreen> {
     }
 
     // Look up my own display name/photo for the live card viewers will see
-    String hostName = user.email?.split('@').first ?? 'Someone';
+    // 2 Dec 2026 (B1): never a name made from my email.
+    String hostName = 'Fly user';
     String hostPhoto = '';
     try {
       final myProfile =
@@ -627,8 +628,9 @@ class _LiveViewerScreenState extends State<LiveViewerScreen> {
   }
 
   Future<void> _join() async {
-    final user = FirebaseAuth.instance.currentUser;
-    final myName = user?.email?.split('@').first ?? 'Viewer';
+    // 2 Dec 2026 (B1): LiveKit participant name - never from my email
+    // (other people in the room can see it).
+    const String myName = 'Viewer';
 
     final details = await _fetchLiveKitConnectionDetails(
       roomName: widget.roomName,
@@ -1218,7 +1220,8 @@ class _LiveInteractionLayerState extends State<LiveInteractionLayer> {
     _commentController.clear();
 
     final user = FirebaseAuth.instance.currentUser;
-    String name = user?.email?.split('@').first ?? 'Someone';
+    // 2 Dec 2026 (B1): never a name made from my email.
+    String name = 'Fly user';
     try {
       final profile = await FirebaseFirestore.instance
           .collection('users')

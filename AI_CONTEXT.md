@@ -71,8 +71,12 @@
 > 2 Dec 2026". **Bug 2 FIXED** (post owner could set any count / hand
 > the post to another userId / swap a checked video) - `firestore.rules`
 > only, published on fly-dev AND aung-1756e, tested by Ko on both apps,
-> no APK. See the 2 Dec 00:18 entry. Next: bug 1 (emails readable by
-> everyone)._
+> no APK. See the 2 Dec 00:18 entry. 2 Dec 03:44: **B1 step 1 (app)
+> confirmed on DEV** (`FlyDev-bn263360319.apk`) - no new email anywhere,
+> new accounts named `flyer######`, plus 2 old sign-up bugs fixed (no
+> name / no push token after Sign out -> Sign up). See the 2 Dec 03:44
+> entry. Next: B1 step 2 (Worker: /feed projection + migration), step 3
+> (rules), then PROD._
 > _Latest small update: 1 Oct 2026 — chat photos/voice notes moved from
 > Cloudinary to Bunny Storage; chat streams built once; note on networks
 > that can't reach Firestore; Messenger-style Sent/Delivered/Seen and
@@ -2896,6 +2900,47 @@ OK). Play Console: Terms URL =
 > Not covered: the owner can still re-`set` `createdAt` (bump a post to
 > "fresh") - small, later if needed._
 >
+> _2 Dec 2026 (03:44) - **B1 step 1 (app): no more emails - DONE on DEV**
+> (confirmed by Ko, `FlyDev-bn263360319.apk`, 355.6 s; 5c `ensureUserDoc
+> try` True / `Could not send the report. Please try again.` False; new
+> account after Sign out -> Sign up = `flyer965143`, doc has displayName,
+> tzOffsetMin 480, fcmToken, termsVersion, NO email). PROD not yet.
+> Changes: (1) `main.dart` `_ensureUserDoc` no longer writes `email`; a
+> new account's name is **`flyer` + 6 random digits** (was the email's
+> first part - anyone could almost guess the email); written with
+> `merge: true` also when the doc exists but has no displayName.
+> (2) `post_upload_manager.dart` no `userEmail` on new posts;
+> `home_video_post.dart` reposts no longer copy `userEmail`.
+> (3) Never shown any more: `home_post_info.dart` OwnerInfo fallback
+> (old posts still carry userEmail) = "Fly user"; live host / comment /
+> story / share / sound-credit fallbacks = "Fly user" (not the email's
+> first part); live viewer LiveKit participant name = "Viewer".
+> (4) `profile_screen.dart`: Edit profile Save no longer writes `email`;
+> own profile fallback "Fly user"; Edit profile gets the SAVED name only
+> (the placeholder was saved as a real name once).
+> **Two old bugs found while testing (since 21 Oct):** (a) Sign up writes
+> the Terms fields first, so the doc already existed and `_ensureUserDoc`
+> skipped the name - new accounts had NO displayName (e.g. DEV
+> `ZhvOmu...`, Oct 21); (b) Settings -> Sign out uses pushAndRemoveUntil
+> (LoginScreen), which REMOVES AuthGate, so a Sign up after Sign out
+> never ran `_ensureUserDoc` / `registerAndSaveToken` until a full app
+> restart = no name, no tzOffsetMin and **no fcmToken (no call / chat
+> pushes)**. Fix: `AuthGate.ensureUserDoc` is static, deduped per uid,
+> waits for `getIdToken()` and retries 4x (2/4/6/8 s); `main()` calls new
+> `_watchSignIns()` after runApp - an `authStateChanges` listener that
+> runs ensureUserDoc + registerAndSaveToken for EVERY sign-in. Old
+> nameless accounts get a flyer name the next time they open the app.
+> Test leftovers on DEV (delete by hand): `n4M9...` ("Fly user" saved),
+> `k4KJ8...`, `0tws2...` (`au43cggguo`), `1jRWlg...` (`flyer965143`).
+> Seen while testing (new, open): the same phone's `fcmToken` is on two
+> accounts after a switch (Sign out does not clear it) -> pushes for the
+> old account still reach this phone = B10 in the To-do list.
+> **B1 still open:** step 2 Worker (drop `userEmail` from
+> `FEED_POST_FIELDS` / `FEED_REPOST_FIELDS` - /feed sends every post's
+> email to every phone; migration removing `email` from users and
+> `userEmail` from posts / reposts, and giving nameless users a flyer
+> name), step 3 rules (refuse `email` / `userEmail`) after the PROD APK._
+>
 >
 > _Last checked against the code: 27 Sep 2026 (commit `5955a16`) — fixed
 > the nav-bar description, package list and feature list, and added Sky
@@ -4795,6 +4840,9 @@ reproduced on a phone). Order agreed: 2 -> 1 -> 4+3 -> 5 -> 6.
       fall back to the email's local part. Fix = app (stop writing,
       never show), a Worker migration that removes `email` / `userEmail`
       from old docs, then rules refuse them; maybe split users get/list.
+      **Step 1 (app) DONE on DEV 2 Dec 2026** (see the 2 Dec 03:44
+      entry); steps 2 (Worker /feed fields + migration) and 3 (rules)
+      and PROD are next.
   B2. ~~Post owner could set counts / userId / swap video~~ - **FIXED
       2 Dec 2026** (rules, both projects, see the 2 Dec 00:18 entry).
   B3. **Views lost if the app closes within 20 s** - `WatchedVideos.
@@ -4823,6 +4871,11 @@ reproduced on a phone). Order agreed: 2 -> 1 -> 4+3 -> 5 -> 6.
   B8. **Notification spam** - `users/{uid}/notifications` create only
       checks `fromId == me`: anyone (even someone I blocked) can drop any
       text into my notifications.
+  B10. **Push token stays on the old account after Sign out** - a phone
+      that switches account keeps its `fcmToken` on the previous user's
+      doc too, so that user's calls / chat pushes still ring this phone.
+      Fix: delete my `fcmToken` before signOut (and the Worker could
+      skip a token that another newer user doc also has).
   B9. (known) coins `+10` per write with no count limit = endless coins;
       `supporters` amounts written freely by the sender - To-do 1e.
   Small: `flushViewCounts` can count twice if Firestore wrote but the

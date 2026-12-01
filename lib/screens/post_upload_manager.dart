@@ -284,7 +284,8 @@ class PostUploadManager {
         progress: 1, label: 'Finishing up...'));
 
     // Uploader's display name, so a shared sound can be credited.
-    String ownerName = user.email?.split('@').first ?? 'User';
+    // 2 Dec 2026 (B1): never a name made from my email.
+    String ownerName = 'Fly user';
     try {
       final profile = await FirebaseFirestore.instance
           .collection('users')
@@ -338,7 +339,8 @@ class PostUploadManager {
 
     await postRef.set({
       'userId': user.uid,
-      'userEmail': user.email,
+      // 2 Dec 2026 (B1): no 'userEmail' any more - everyone who can see
+      // the post could read it. The owner's name comes from users/{userId}.
       'videoUrl': videoUrl,
       'caption': job.caption,
       'hashtags': hashtags,

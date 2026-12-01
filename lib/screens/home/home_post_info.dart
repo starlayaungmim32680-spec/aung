@@ -386,8 +386,10 @@ class _OwnerInfo extends StatelessWidget {
         final String displayName =
             (profile?['displayName'] as String?)?.trim().isNotEmpty == true
                 ? profile!['displayName']
-                : (fallbackEmail.contains('@')
-                    ? fallbackEmail.split('@').first
+                // 2 Dec 2026 (B1): an old post may still carry its owner's
+                // email - never show any part of it.
+                : (fallbackEmail.isEmpty || fallbackEmail.contains('@')
+                    ? 'Fly user'
                     : fallbackEmail);
         final String? photoUrl = profile?['photoUrl'] as String?;
 

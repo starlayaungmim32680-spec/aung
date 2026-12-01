@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -16,7 +19,6 @@ import 'screens/video_preload_cache.dart' show LaunchVideo;
 import 'screens/window_tile.dart' show WatchedVideos;
 import 'screens/new_password_screen.dart' show AuthLinks;
 import 'screens/home_screen.dart' show flyRouteObserver;
-import 'screens/content_filter.dart';
 import 'screens/sky_pass.dart' show saveMyTimezoneOffset;
 
 // Handles an incoming-call push while the app is backgrounded or fully
@@ -154,6 +156,17 @@ void _onPushWhileProcessAlive(RemoteMessage message) {
 
 final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
 
+// 2 Dec 2026 (B1): see AuthGate.ensureUserDoc. Runs for every sign-in,
+// whatever screen the app is on.
+StreamSubscription<User?>? _signInSub;
+void _watchSignIns() {
+  _signInSub ??= FirebaseAuth.instance.authStateChanges().listen((User? u) {
+    if (u == null) return;
+    AuthGate.ensureUserDoc(u);
+    NotificationService.registerAndSaveToken();
+  });
+}
+
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   // 20 Nov 2026 (Instant Start): start loading the video that was at the
@@ -181,6 +194,9 @@ void main() async {
   // even if the app is cold-starting because of that exact tap.
   CallKitService.initListener();
   runApp(const FlyApp());
+  // 2 Dec 2026 (B1): profile doc + push token for EVERY sign-in, also a
+  // Sign up after Sign out (that path no longer passes AuthGate).
+  _watchSignIns();
   // 6 Nov 2026: the password-reset email link opens Fly's own "New
   // password" screen (screens/new_password_screen.dart).
   AuthLinks.init(_navigatorKey);
@@ -240,24 +256,68 @@ class AuthGate extends StatelessWidget {
 
   // Makes sure the logged-in user has a document in the users collection
   // so they appear in the chat user list
-  Future<void> _ensureUserDoc(User user) async {
+  // 2 Dec 2026 (B1 test): right after Sign up this runs in the same moment
+  // the account is created - Firestore may not have the new sign-in yet,
+  // so the read/write is refused and (fire-and-forget) the error was lost:
+  // the account then had NO name and NO tzOffsetMin (seen on DEV,
+  // n4M9...). Now: wait for the sign-in token first, and retry a few times.
+  //
+  // 2 Dec 2026 (B1 test, real cause): after Settings -> Sign out the app
+  // goes to LoginScreen with pushAndRemoveUntil, which REMOVES this
+  // AuthGate. A Sign up after that never came back here, so this never ran
+  // (no name, no tzOffsetMin, no fcmToken = no call / chat pushes) until
+  // the app was fully restarted. Now main() also runs it from its own
+  // authStateChanges listener (see _watchSignIns), and it runs at most
+  // once at a time per account.
+  static String? _ensuringUid;
+  static String? _ensuredUid;
+
+  static Future<void> ensureUserDoc(User user) async {
+    if (_ensuringUid == user.uid || _ensuredUid == user.uid) return;
+    _ensuringUid = user.uid;
+    try {
+      await _ensureUserDocRetry(user);
+    } finally {
+      if (_ensuringUid == user.uid) _ensuringUid = null;
+    }
+  }
+
+  static Future<void> _ensureUserDocRetry(User user) async {
+    for (int attempt = 0; attempt < 4; attempt++) {
+      try {
+        await user.getIdToken();
+        await _ensureUserDocOnce(user);
+        _ensuredUid = user.uid;
+        return;
+      } catch (e) {
+        debugPrint('ensureUserDoc try ${attempt + 1} failed: $e');
+        await Future<void>.delayed(Duration(seconds: 2 * (attempt + 1)));
+        if (FirebaseAuth.instance.currentUser?.uid != user.uid) return;
+      }
+    }
+  }
+
+  static Future<void> _ensureUserDocOnce(User user) async {
     final docRef = FirebaseFirestore.instance.collection('users').doc(user.uid);
     final doc = await docRef.get();
-    if (!doc.exists) {
-      // The first name is the start of the email address - unless that
-      // part is a bad word (21 Oct 2026; the on-device list is enough here,
-      // it is plain ASCII). People can change it later in Edit profile,
-      // where the full check (ModerationService) runs.
-      final String emailName = user.email?.split('@').first ?? '';
+    final String? savedName = (doc.data()?['displayName'] as String?)?.trim();
+    if (!doc.exists || savedName == null || savedName.isEmpty) {
+      // 2 Dec 2026 (B1): the first name is "flyer" + 6 random digits
+      // (TikTok-style "user123456"). Before, it was the start of the email
+      // address, so anyone could almost guess the email. People change it
+      // in Edit profile, where the full check (ModerationService) runs.
+      // No 'email' field any more: every signed-in user can read users/{uid}.
+      // Also when the doc EXISTS but has no name: Sign up writes the Terms
+      // fields first (signup_screen.dart), so the doc is already there when
+      // this runs - before, a brand-new account got NO displayName at all
+      // and Edit profile then offered the email's first part as the name.
+      // merge: true so the Terms fields (termsVersion) are never wiped.
+      final int digits = 100000 + math.Random().nextInt(900000);
       await docRef.set({
-        'displayName':
-            emailName.isEmpty || ContentFilter.containsBlockedContent(emailName)
-                ? 'User'
-                : emailName,
-        'photoUrl': '',
-        'email': user.email,
+        'displayName': 'flyer$digits',
+        if (!doc.exists || doc.data()?['photoUrl'] == null) 'photoUrl': '',
         'tzOffsetMin': DateTime.now().timeZoneOffset.inMinutes,
-      });
+      }, SetOptions(merge: true));
     } else {
       // 7 Nov 2026 (Sky Pass): keep my time zone fresh (travel, summer
       // time) so my profile can show my sky to others later.
@@ -286,7 +346,7 @@ class AuthGate extends StatelessWidget {
           // - they're requested only when a call actually starts (see
           // CallKitService.showIncomingCall / the outgoing-call flow), so
           // opening the app never itself triggers a permission prompt.
-          _ensureUserDoc(snapshot.data!);
+          AuthGate.ensureUserDoc(snapshot.data!);
           NotificationService.registerAndSaveToken();
           // 1 Nov 2026: a permanently closed account (child safety) sees
           // only the "account closed" screen - see account_closed.dart.
