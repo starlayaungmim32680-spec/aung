@@ -1,6 +1,7 @@
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'login_screen.dart';
+import '../notification_service.dart';
 import 'blocked_users_screen.dart';
 import 'sound_moderation.dart';
 import 'account_status_screen.dart';
@@ -43,6 +44,7 @@ class SettingsScreen extends StatelessWidget {
     );
     if (confirmed != true) return;
 
+    await NotificationService.forgetPushTokenBeforeSignOut(); // B10
     await FirebaseAuth.instance.signOut();
     if (context.mounted) {
       Navigator.of(context, rootNavigator: true).pushAndRemoveUntil(

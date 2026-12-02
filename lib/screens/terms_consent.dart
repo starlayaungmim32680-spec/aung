@@ -25,6 +25,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'login_screen.dart';
+import '../notification_service.dart';
 
 const int kTermsVersion = 1;
 
@@ -142,6 +143,7 @@ class _TermsConsentScreenState extends State<TermsConsentScreen> {
   }
 
   Future<void> _logOut() async {
+    await NotificationService.forgetPushTokenBeforeSignOut(); // B10
     await FirebaseAuth.instance.signOut();
     if (!mounted) return;
     Navigator.of(context).pushAndRemoveUntil(

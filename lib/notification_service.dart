@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
@@ -534,8 +535,46 @@ class NotificationService {
       return 'Could not save the token to Firestore: $e';
     }
 
-    messaging.onTokenRefresh.listen(_saveToken);
+    // 2 Dec 2026 (B10): one listener only (this runs on every sign-in).
+    _tokenRefreshSub ??= messaging.onTokenRefresh.listen(_saveToken);
     return null;
+  }
+
+  static StreamSubscription<String>? _tokenRefreshSub;
+
+  /// 2 Dec 2026 (bug B10): call right BEFORE FirebaseAuth.signOut().
+  /// Before, the phone's push token stayed on the old account's users doc
+  /// after Sign out, so calls / chat pushes for that account still rang
+  /// this phone (seen on DEV: two accounts with the same fcmToken).
+  /// Now: (1) remove `fcmToken` from my doc if it is THIS phone's token
+  /// (never erase a token another phone saved later), (2) delete the
+  /// token itself, so even a copy left anywhere stops working; the next
+  /// sign-in gets a fresh one (registerAndSaveToken). Best-effort, never
+  /// throws, at most a few seconds.
+  static Future<void> forgetPushTokenBeforeSignOut() async {
+    final User? user = FirebaseAuth.instance.currentUser;
+    if (user == null) return;
+    final FirebaseMessaging messaging = FirebaseMessaging.instance;
+    try {
+      final String? token =
+          await messaging.getToken().timeout(const Duration(seconds: 3));
+      if (token != null && token.isNotEmpty) {
+        final DocumentReference<Map<String, dynamic>> ref =
+            FirebaseFirestore.instance.collection('users').doc(user.uid);
+        final snap = await ref.get().timeout(const Duration(seconds: 3));
+        if (snap.data()?['fcmToken'] == token) {
+          await ref.update({'fcmToken': FieldValue.delete()}).timeout(
+              const Duration(seconds: 3));
+        }
+      }
+    } catch (e) {
+      debugPrint('forgetPushToken: doc step failed: $e');
+    }
+    try {
+      await messaging.deleteToken().timeout(const Duration(seconds: 4));
+    } catch (e) {
+      debugPrint('forgetPushToken: deleteToken failed: $e');
+    }
   }
 
   static Future<void> _saveToken(String? token) async {

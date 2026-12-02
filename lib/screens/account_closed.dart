@@ -22,6 +22,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'terms_consent.dart' show kChildSafetyUrl, openFlyWebPage;
 import 'login_screen.dart';
+import '../notification_service.dart';
 
 /// Where people can write about a closed account.
 const String kFlySupportEmail = 'chakaboycom@gmail.com';
@@ -93,6 +94,7 @@ class AccountClosedScreen extends StatelessWidget {
   const AccountClosedScreen({super.key});
 
   Future<void> _signOut(BuildContext context) async {
+    await NotificationService.forgetPushTokenBeforeSignOut(); // B10
     try {
       await FirebaseAuth.instance.signOut();
     } catch (_) {}

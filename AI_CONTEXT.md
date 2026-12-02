@@ -82,8 +82,9 @@
 > FIXED on DEV** (`FlyDev-bn263361439.apk`) - see the 2 Dec 15:28 entry.
 > 2 Dec 16:22: **B5 FIXED on DEV** (Worker only, daily view cap) - see the
 > 2 Dec 16:22 entry. 2 Dec 16:47: **B6 FIXED on DEV** (Worker only,
-> upload cap) - see the 2 Dec 16:47 entry. Next on the bug list: B10
-> (push token after Sign out), then B7 / B8._
+> upload cap) - see the 2 Dec 16:47 entry. 2 Dec 20:58: **B10 FIXED on
+> DEV** (`FlyDev-bn263362011.apk`) - see the 2 Dec 20:58 entry. Next on
+> the bug list: B7 / B8, then all the PROD steps._
 > _Latest small update: 1 Oct 2026 — chat photos/voice notes moved from
 > Cloudinary to Bunny Storage; chat streams built once; note on networks
 > that can't reach Firestore; Messenger-style Sent/Delivered/Seen and
@@ -3036,6 +3037,28 @@ OK). Play Console: Terms URL =
 > that raw text - map 429 `upload_limit` to a friendly line ("You've
 > posted a lot today - try again tomorrow") like `posting_banned`._
 >
+> _2 Dec 2026 (20:58) - **B10 (push token stayed on the old account after
+> Sign out) FIXED on DEV** (app only; `FlyDev-bn263362011.apk`, 354.8 s;
+> 5c `forgetPushToken: ` True / `Could not send the report. Please try
+> again.` False). PROD with the next PROD APK. New
+> `NotificationService.forgetPushTokenBeforeSignOut()` in
+> `notification_service.dart`: (1) gets this phone's token; if my users
+> doc's `fcmToken` equals it, `update({'fcmToken': FieldValue.delete()})`
+> (never erases a token another phone saved later); (2)
+> `FirebaseMessaging.deleteToken()` so any copy left anywhere stops
+> working; the next sign-in gets a fresh token (registerAndSaveToken via
+> `_watchSignIns`). Each step has a 3-4 s timeout, never throws. Called
+> right before every `FirebaseAuth.signOut()`: `settings_screen.dart`
+> (Log out), `terms_consent.dart` (`_logOut`), `account_closed.dart`
+> (`_signOut`), `new_password_screen.dart` (signing out another account
+> before signing in). Also: `registerAndSaveToken` now adds the
+> `onTokenRefresh` listener only once (`_tokenRefreshSub`; it ran on every
+> sign-in). Ko's test on DEV: `ko min` (`jYtU...`) doc had `fcmToken:
+> "e4QyDbbxRG-..."` -> Settings -> Log out -> the doc has no `fcmToken`
+> (displayName is followed by hasSeenOnboarding). Seen: `isOnline` stays
+> true for up to the 60 s staleness window after Log out (presence
+> heartbeat) - small, left as is._
+>
 >
 > _Last checked against the code: 27 Sep 2026 (commit `5955a16`) — fixed
 > the nav-bar description, package list and feature list, and added Sky
@@ -4970,7 +4993,8 @@ reproduced on a phone). Order agreed: 2 -> 1 -> 4+3 -> 5 -> 6.
   B8. **Notification spam** - `users/{uid}/notifications` create only
       checks `fromId == me`: anyone (even someone I blocked) can drop any
       text into my notifications.
-  B10. **Push token stays on the old account after Sign out** - a phone
+  B10. **FIXED on DEV 2 Dec 2026 (20:58 entry).** **Push token stays
+      on the old account after Sign out** - a phone
       that switches account keeps its `fcmToken` on the previous user's
       doc too, so that user's calls / chat pushes still ring this phone.
       Fix: delete my `fcmToken` before signOut (and the Worker could

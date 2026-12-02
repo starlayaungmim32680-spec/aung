@@ -22,6 +22,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'password_reset.dart' show sendPasswordResetWithFeedback;
 import 'public_profile_screen.dart' show PublicProfileScreen;
+import '../notification_service.dart';
 
 class AuthLinks {
   AuthLinks._();
@@ -215,6 +216,7 @@ class _NewPasswordScreenState extends State<NewPasswordScreen> {
       final User? current = FirebaseAuth.instance.currentUser;
       if (current != null &&
           (current.email ?? '').toLowerCase() != _email.toLowerCase()) {
+        await NotificationService.forgetPushTokenBeforeSignOut(); // B10
         await FirebaseAuth.instance.signOut();
       }
       await FirebaseAuth.instance
