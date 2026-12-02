@@ -372,6 +372,16 @@ service cloud.firestore {
     }
 
     // ================= posts =================
+    // 2 Dec 2026 (bug B11): why a post can't be watched any more -
+    // {state: 'removed' (Fly removed it for the Guidelines) | 'hidden'
+    // (hidden while reports are reviewed), at}. Written only by the Worker
+    // (service account); the app reads it to explain an unavailable video
+    // or repost. No personal data in it.
+    match /postStatus/{postId} {
+      allow read: if signedIn();
+      allow write: if false;
+    }
+
     match /posts/{postId} {
       // 25 Oct 2026: only the people the post's audience allows.
       allow read: if canSeePost(resource.data);

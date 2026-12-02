@@ -88,7 +88,10 @@
 > 2 Dec 21:56 entry. 2 Dec 22:59: **B7 FIXED on DEV**
 > (`FlyDev-bn263362221.apk`) - see the 2 Dec 22:59 entry. Ko asked for
 > **B11** (a repost whose video is gone shows an empty, unplayable video -
-> must say WHY); then all the PROD steps._
+> must say WHY). 3 Dec 01:05: **B11 FIXED on DEV**
+> (`FlyDev-bn263362350.apk`, rules + Worker deployed on DEV) - see the
+> 3 Dec 01:05 entry. Next: B12 (change who can see a posted video) /
+> friendly upload_limit text, then all the PROD steps._
 > _Latest small update: 1 Oct 2026 — chat photos/voice notes moved from
 > Cloudinary to Bunny Storage; chat streams built once; note on networks
 > that can't reach Firestore; Messenger-style Sent/Delivered/Seen and
@@ -3036,8 +3039,9 @@ OK). Play Console: Terms URL =
 > removes those rows once no videos are left. Posts and stories share the
 > cap. Ko's test with the variable = 1: first upload OK (row
 > `jYtU...` / `2eb84e45-...`), second -> app showed `Upload failed (429):
-> {"error":"upload_limit","limit":1}` with Retry; the test variable then
-> deleted. **Later (next APK, small):** `video_upload_service.dart` shows
+> {"error":"upload_limit","limit":1}` with Retry. (The test variable
+> was NOT deleted that day - Ko hit `limit:1` again on 3 Dec 00:32 and
+> deleted it then; fly-dev-worker now uses the default 30.) **Later (next APK, small):** `video_upload_service.dart` shows
 > that raw text - map 429 `upload_limit` to a friendly line ("You've
 > posted a lot today - try again tomorrow") like `posting_banned`._
 >
@@ -3099,6 +3103,35 @@ OK). Play Console: Terms URL =
 > of the raw error. Ko's test with a test account (1 video + 1 repost):
 > back to Login; users doc, the post and the repost all gone. Ko then saw
 > B11 (other people's reposts of the deleted video)._
+>
+> _3 Dec 2026 (01:05) - **B11 (repost of a gone video showed an empty,
+> unplayable video) FIXED on DEV** (`FlyDev-bn263362350.apk`, 344.6 s;
+> 5c `The account that posted it was deleted.` True / `Could not send
+> the report. Please try again.` False; `firestore.rules` published on
+> fly-dev-58b29, Worker deployed on fly-dev-worker). PROD (rules on
+> aung-1756e + prod Worker + APK) with the other PROD steps.
+> **App** (`home_video_post.dart`): the post-doc StreamBuilder now treats
+> "doc gone (not from cache)" and `permission-denied` as gone and shows
+> the new `_GoneVideoNote` instead of the player: "<name> shared this" +
+> note, a card "This video isn't available" + icon + the REASON, and on
+> MY repost a "Remove from my profile" button (deletes
+> `reposts/{me}_{postId}`). The reason comes from 2 one-time reads (8 s
+> timeout): `postStatus/{postId}` (`removed` -> "It was removed for
+> breaking Fly's Community Guidelines.", `hidden` -> "It's hidden while
+> Fly reviews reports about it."), else `users/{ownerId}` (missing ->
+> "The account that posted it was deleted.", `accountClosed` -> "...was
+> closed for breaking Fly's Community Guidelines.", post deleted ->
+> "<name> deleted it.", not allowed -> "<name> changed who can see it.").
+> All text English (Ko: Fly is a worldwide app). **Rules:** new
+> `match /postStatus/{postId}` read if signedIn, write false (Worker
+> only). **Worker:** `modRemoveBunnyVideo` and admin Remove (post) write
+> `postStatus {state:'removed', at}`; report-hide writes `{state:
+> 'hidden'}`; admin Restore deletes `postStatus/{postId}`. Ko's tests
+> (owner flyer965143 / mim mom): account deleted, Only me (set in the
+> Console - see B12), owner deleted the video, and Remove from my profile
+> - all OK. removed / hidden not tested on a phone (admin page only).
+> Note: the profile grid tile of a gone repost still shows the copied
+> thumbnail (the reason shows on tap) - small, optional later._
 >
 >
 > _Last checked against the code: 27 Sep 2026 (commit `5955a16`) — fixed
@@ -5033,6 +5066,15 @@ reproduced on a phone). Order agreed: 2 -> 1 -> 4+3 -> 5 -> 6.
       the owner's account was deleted or closed, or it was removed for
       the Guidelines) other people's reposts still show an empty video
       that can't play. Ko wants a clear message with the REASON each time.
+      **FIXED on DEV 3 Dec 2026 (01:05 entry).** PROD: rules (postStatus)
+      on aung-1756e + prod Worker + PROD APK.
+  B12. **Can't change who can see a video after posting** (Ko, 3 Dec
+      00:46) - the audience (Everyone / Friends / Only me) is only picked
+      in `upload_screen.dart`; the video's ••• menu has only Delete. Add
+      "Who can see this video" to the owner's ••• menu (reuse
+      `post_audience.dart` picker; rules already let the owner change
+      `audience`). Also small, same APK: map 429 `upload_limit` to a
+      friendly line (see the 2 Dec 16:47 entry).
   B7. **FIXED on DEV 2 Dec 2026 (22:59 entry).** **Delete account
       half-done on a network drop** - Bunny files are
       deleted FIRST, then posts one by one; a failure in between leaves a

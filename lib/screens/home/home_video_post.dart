@@ -1651,23 +1651,32 @@ class _VideoPostItemState extends State<_VideoPostItem>
         // a video deleted after its page loaded can still be in the list.
         // The SERVER says the doc is gone (not just "not in the phone's
         // cache yet") -> stop it and show a quiet note instead.
-        if (widget.postId.isNotEmpty &&
+        // 2 Dec 2026 (B11): also when I may no longer READ it (the owner
+        // made it Only me / Friends, or reports hid it) - and the note now
+        // says WHY (_GoneVideoNote), instead of an empty video that never
+        // plays (a repost keeps a copy of the video link).
+        final bool goneForGood = widget.postId.isNotEmpty &&
             postSnap.hasData &&
             !postSnap.data!.exists &&
-            !postSnap.data!.metadata.isFromCache) {
+            !postSnap.data!.metadata.isFromCache;
+        final bool notAllowed = widget.postId.isNotEmpty &&
+            postSnap.hasError &&
+            postSnap.error is FirebaseException &&
+            (postSnap.error as FirebaseException).code == 'permission-denied';
+        if (goneForGood || notAllowed) {
           if (_controller?.value.isPlaying ?? false) {
             WidgetsBinding.instance.addPostFrameCallback((_) {
               if (mounted) _controller?.pause();
             });
           }
-          return const ColoredBox(
-            color: Colors.black,
-            child: Center(
-              child: Text(
-                'This video is no longer available',
-                style: TextStyle(color: Colors.white54, fontSize: 15),
-              ),
-            ),
+          return _GoneVideoNote(
+            key: ValueKey('gone_${widget.postId}_$notAllowed'),
+            postId: widget.postId,
+            ownerId: widget.userId,
+            deleted: goneForGood,
+            repostByName: widget.repostByName,
+            repostByUserId: widget.repostByUserId,
+            repostNote: widget.repostNote,
           );
         }
         // 19 Nov 2026: the post keeps only the NUMBER of reactions; who
@@ -3418,6 +3427,228 @@ class _PostReactorsSheetState extends State<_PostReactorsSheet> {
               ],
             );
           },
+        ),
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------
+// 2 Dec 2026 (bug B11): "This video isn't available" + the REASON.
+// ---------------------------------------------------------------------
+// Shown instead of a post / repost whose video can't be watched any more.
+// A repost keeps a copy of the video link, so before this, other people's
+// reposts showed an empty video that never played. The reason, in order:
+//   1. postStatus/{postId} (written only by the Worker): 'removed' (Fly
+//      removed it for the Community Guidelines) or 'hidden' (hidden while
+//      reports are reviewed);
+//   2. the owner's users doc: gone = the account was deleted;
+//      accountClosed = closed for the Guidelines;
+//   3. otherwise: the owner deleted the video, or (doc still there but I
+//      may not read it) changed who can see it.
+// Two small one-time reads. On my own repost: "Remove from my profile".
+class _GoneVideoNote extends StatefulWidget {
+  final String postId;
+  final String ownerId;
+  // true = the post doc no longer exists; false = it exists but I may not
+  // read it.
+  final bool deleted;
+  final String? repostByName;
+  final String? repostByUserId;
+  final String? repostNote;
+
+  const _GoneVideoNote({
+    super.key,
+    required this.postId,
+    required this.ownerId,
+    required this.deleted,
+    this.repostByName,
+    this.repostByUserId,
+    this.repostNote,
+  });
+
+  @override
+  State<_GoneVideoNote> createState() => _GoneVideoNoteState();
+}
+
+class _GoneVideoNoteState extends State<_GoneVideoNote> {
+  IconData _icon = Icons.videocam_off_outlined;
+  String? _reason; // null = still finding out
+  bool _removing = false;
+  bool _removed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _findReason();
+  }
+
+  Future<void> _findReason() async {
+    final FirebaseFirestore db = FirebaseFirestore.instance;
+    IconData icon = Icons.videocam_off_outlined;
+    String reason = widget.deleted
+        ? 'It was deleted.'
+        : "The owner changed who can see it.";
+    try {
+      final DocumentSnapshot<Map<String, dynamic>> status = await db
+          .collection('postStatus')
+          .doc(widget.postId)
+          .get()
+          .timeout(const Duration(seconds: 8));
+      final String state = (status.data()?['state'] as String?) ?? '';
+      if (state == 'removed') {
+        icon = Icons.gpp_bad_outlined;
+        reason = "It was removed for breaking Fly's Community Guidelines.";
+      } else if (state == 'hidden' && !widget.deleted) {
+        icon = Icons.gpp_maybe_outlined;
+        reason = "It's hidden while Fly reviews reports about it.";
+      } else if (widget.ownerId.isNotEmpty) {
+        final DocumentSnapshot<Map<String, dynamic>> owner = await db
+            .collection('users')
+            .doc(widget.ownerId)
+            .get()
+            .timeout(const Duration(seconds: 8));
+        final Map<String, dynamic>? data = owner.data();
+        final String name =
+            (data?['displayName'] as String?)?.trim().isNotEmpty == true
+                ? (data!['displayName'] as String).trim()
+                : 'The owner';
+        if (!owner.exists) {
+          icon = Icons.person_off_outlined;
+          reason = 'The account that posted it was deleted.';
+        } else if (data?['accountClosed'] == true) {
+          icon = Icons.block;
+          reason = 'The account that posted it was closed for breaking '
+              "Fly's Community Guidelines.";
+        } else if (widget.deleted) {
+          icon = Icons.delete_outline;
+          reason = '$name deleted it.';
+        } else {
+          icon = Icons.lock_outline;
+          reason = '$name changed who can see it.';
+        }
+      }
+    } catch (_) {
+      // Keep the plain reason above.
+    }
+    if (mounted) {
+      setState(() {
+        _icon = icon;
+        _reason = reason;
+      });
+    }
+  }
+
+  bool get _isMyRepost {
+    final String? me = FirebaseAuth.instance.currentUser?.uid;
+    return me != null &&
+        widget.repostByUserId != null &&
+        widget.repostByUserId == me;
+  }
+
+  Future<void> _removeMyRepost() async {
+    final String? me = FirebaseAuth.instance.currentUser?.uid;
+    if (me == null || _removing) return;
+    setState(() => _removing = true);
+    try {
+      await FirebaseFirestore.instance
+          .collection('reposts')
+          .doc('${me}_${widget.postId}')
+          .delete();
+      if (mounted) setState(() => _removed = true);
+    } catch (_) {
+      if (mounted) {
+        setState(() => _removing = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text("Couldn't remove it - try again.")));
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final String? by = widget.repostByName;
+    final String note = (widget.repostNote ?? '').trim();
+    return ColoredBox(
+      color: Colors.black,
+      child: SafeArea(
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 32),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (by != null && by.isNotEmpty) ...[
+                  Text('$by shared this',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                          color: Colors.white70,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600)),
+                  if (note.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Text(note,
+                        textAlign: TextAlign.center,
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                            color: Colors.white54, fontSize: 13)),
+                  ],
+                  const SizedBox(height: 22),
+                ],
+                Container(
+                  width: double.infinity,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.06),
+                    borderRadius: BorderRadius.circular(18),
+                    border:
+                        Border.all(color: Colors.white.withValues(alpha: 0.12)),
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(_icon, color: Colors.white60, size: 40),
+                      const SizedBox(height: 14),
+                      const Text("This video isn't available",
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 17,
+                              fontWeight: FontWeight.w700)),
+                      const SizedBox(height: 8),
+                      _reason == null
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(
+                                  strokeWidth: 2, color: Colors.white38))
+                          : Text(_reason!,
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                  color: Colors.white60,
+                                  fontSize: 14,
+                                  height: 1.35)),
+                    ],
+                  ),
+                ),
+                if (_isMyRepost) ...[
+                  const SizedBox(height: 18),
+                  _removed
+                      ? const Text('Removed from your profile',
+                          style: TextStyle(color: Colors.white54))
+                      : TextButton.icon(
+                          onPressed: _removing ? null : _removeMyRepost,
+                          icon: const Icon(Icons.remove_circle_outline,
+                              color: Colors.white70, size: 18),
+                          label: const Text('Remove from my profile',
+                              style: TextStyle(color: Colors.white70)),
+                        ),
+                ],
+              ],
+            ),
+          ),
         ),
       ),
     );

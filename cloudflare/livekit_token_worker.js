@@ -4835,6 +4835,14 @@ async function modRemoveBunnyVideo(env, accessToken, videoGuid, reason) {
         });
         removed.push(`${collection}/${docIdFromName(name)}`);
       } catch (_) {}
+      // 2 Dec 2026 (B11): reposts of it can say why it's gone.
+      if (collection === 'posts') {
+        try {
+          await firestorePatch(env, accessToken,
+            `postStatus/${docIdFromName(name)}`,
+            { state: 'removed', at: new Date() });
+        } catch (_) {}
+      }
       if (collection === 'posts' && env.SEARCH_DB) {
         try {
           await env.SEARCH_DB.prepare('DELETE FROM posts WHERE post_id = ?1')
@@ -5284,6 +5292,12 @@ async function handleReport(body, env, caller) {
             hiddenReason: reason,
             hiddenAt: new Date(),
           });
+          // 2 Dec 2026 (B11): reposts of it can say why it's not shown.
+          try {
+            await firestorePatch(env, dbToken,
+              `postStatus/${targetPath.split('/').pop()}`,
+              { state: 'hidden', at: new Date() });
+          } catch (_) {}
         } else {
           await firestorePatch(env, dbToken, targetPath, {
             audience: 'followers',
@@ -5789,6 +5803,8 @@ async function adminDecide(env, key, decision, opts = {}) {
       if (Object.keys(fields).length || present.length) {
         writes.push(fsUpdateWrite(env, targetPath, fields, present));
       }
+      // 2 Dec 2026 (B11): back to normal - no "hidden" note any more.
+      writes.push({ delete: fsDocName(env, `postStatus/${postId}`) });
     } else if (fsBool(target, 'hiddenByReports')) {
       // Only undo a hide the REPORTS made (not one the video owner made).
       wasActioned = fsBool(target, 'hidden');
@@ -5857,6 +5873,11 @@ async function adminDecide(env, key, decision, opts = {}) {
   // The post (its Bunny video + Search row go after the commit) or the
   // comment / reply itself.
   writes.push({ delete: fsDocName(env, targetPath) });
+  // 2 Dec 2026 (B11): reposts of a removed video can say why it's gone.
+  if (type === 'post') {
+    writes.push(fsUpdateWrite(env, `postStatus/${postId}`,
+      { state: 'removed', at: now }));
+  }
   for (const r of open) {
     writes.push(fsUpdateWrite(env, reportsPath(r), { status: 'accepted', decidedAt: now }));
   }
