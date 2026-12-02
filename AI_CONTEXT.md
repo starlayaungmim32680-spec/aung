@@ -80,7 +80,8 @@
 > see the 2 Dec 14:14 entry). PROD (Worker live check + deploy, APK,
 > migration) Ko does later. Then step 3 (rules). 2 Dec 15:28: **B4 + B3
 > FIXED on DEV** (`FlyDev-bn263361439.apk`) - see the 2 Dec 15:28 entry.
-> Next on the bug list: B5 (/seen-add fake views)._
+> 2 Dec 16:22: **B5 FIXED on DEV** (Worker only, daily view cap) - see the
+> 2 Dec 16:22 entry. Next on the bug list: B6 (/upload-video limit)._
 > _Latest small update: 1 Oct 2026 — chat photos/voice notes moved from
 > Cloudinary to Bunny Storage; chat streams built once; note on networks
 > that can't reach Firestore; Messenger-style Sent/Delivered/Seen and
@@ -2992,6 +2993,28 @@ OK). Play Console: Terms URL =
 > Dev away at once -> /view-flush `flushed: 1` (before the fix: 0 for
 > good)._
 >
+> _2 Dec 2026 (16:22) - **B5 (fake views via /seen-add) FIXED on DEV**
+> (Worker only, no APK; fly-dev-worker; PROD Worker later with the B1
+> PROD steps). `handleSeenAdd` still saves every `seen` row (For You
+> hiding unchanged) but a NEW row counts as a view only while the
+> account's views today (UTC) are under **`VIEW_DAILY_CAP` = 500** - new
+> D1 table **`view_quota (uid, day, n)`** (in `ensureSearchSchema`),
+> upsert ... RETURNING n; rows older than 2 days dropped now and then
+> (1%). Optional Worker variable `VIEW_DAILY_CAP` overrides 500 (for
+> tests). If the quota step fails the views still count (fail-open - the
+> `seen` rows are already saved, a retry could never count them).
+> Response now `{ok, added, views}`. Ids that are not a post were already
+> dropped at flush (`currentDocument exists`). Not covered: views of
+> private posts still count (D1 `posts` only holds Everyone posts, so it
+> can't be used as the check); fresh accounts each get 500/day. Ko's test
+> with variable `VIEW_DAILY_CAP=1`: both new videos got no view - D1
+> console showed `view_quota` for `1jRW...` = 8 (6 videos watched earlier
+> after the deploy had already used the 1), `seen` rows saved at 08:09
+> UTC, `view_pending` empty = the cap works. **Remember:** the test
+> variable must be deleted on fly-dev-worker (Ko did it with the final
+> deploy). D1 console (Cloudflare -> D1 -> fly-search-dev -> Console) is
+> the quickest way to check these tables._
+>
 >
 > _Last checked against the code: 27 Sep 2026 (commit `5955a16`) — fixed
 > the nav-bar description, package list and feature list, and added Sky
@@ -4909,7 +4932,8 @@ reproduced on a phone). Order agreed: 2 -> 1 -> 4+3 -> 5 -> 6.
       `mark()` -> +1 view, passport stamp and hidden from For You for a
       video never really watched. Fix: write the views doc in the same
       place as `mark()` (after 3 s).
-  B5. **`/seen-add` takes any post id** - 100 ids per call, each new one
+  B5. **FIXED on DEV 2 Dec 2026 (16:22 entry, daily cap 500).**
+      **`/seen-add` takes any post id** - 100 ids per call, each new one
       = +1 view, also private posts the caller can't see; new accounts =
       unlimited fake views. Fix: per-uid daily cap in D1 and/or check the
       ids exist (and are 'everyone' or allowed) before counting.

@@ -2550,6 +2550,11 @@ async function ensureSearchSchema(env) {
     // the Cron Trigger adds them every 5 minutes (flushViewCounts).
     `CREATE TABLE IF NOT EXISTS view_pending (
        post_id TEXT PRIMARY KEY, n INTEGER NOT NULL) WITHOUT ROWID`,
+    // 2 Dec 2026 (bug B5): how many views each account added per UTC day
+    // (/seen-add counts at most VIEW_DAILY_CAP a day per account).
+    `CREATE TABLE IF NOT EXISTS view_quota (
+       uid TEXT NOT NULL, day TEXT NOT NULL, n INTEGER NOT NULL,
+       PRIMARY KEY (uid, day)) WITHOUT ROWID`,
   ];
   await env.SEARCH_DB.batch(statements.map((sql) => env.SEARCH_DB.prepare(sql)));
   searchSchemaReady = true;
@@ -3897,6 +3902,14 @@ async function handleFeed(body, env, ctx) {
 // Delete account: /search-sync-me deletes all my `seen` rows (1 Dec 2026).
 const SEEN_ADD_MAX = 100;
 const SEEN_KEEP = 5000;
+// 2 Dec 2026 (bug B5): /seen-add took any ids and every NEW one was a
+// view, so a script (or many new accounts) could add unlimited fake
+// views. Now one account adds at most VIEW_DAILY_CAP views per UTC day
+// (table view_quota). Watching more still works - the `seen` row is
+// saved (For You still hides it), it only no longer adds a view. 500 a
+// day is far more than a real person watches for 3 s+. Ids that are not
+// a post are already dropped at flush time (currentDocument exists).
+const VIEW_DAILY_CAP = 500;
 const SEEN_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
 // POST /seen-add {ids: [postId, ...]} (up to SEEN_ADD_MAX).
@@ -3921,12 +3934,42 @@ async function handleSeenAdd(body, env, caller, ctx) {
     // Cron Trigger adds it to the post's viewCount (flushViewCounts), so
     // a viral post gets ONE Firestore write per 5 minutes, not one per view.
     const fresh = ids.filter((_, i) => (results[i]?.meta?.changes || 0) > 0);
+    // B5: only up to VIEW_DAILY_CAP of them a day count as views.
+    // If the quota step itself fails, the views still count (the `seen`
+    // rows are already saved, so a retry would never count them again).
+    let counted = fresh;
     if (fresh.length > 0) {
+      try {
+        const day = new Date(now).toISOString().slice(0, 10);
+        const quota = await env.SEARCH_DB.prepare(
+          `INSERT INTO view_quota (uid, day, n) VALUES (?1, ?2, ?3)
+           ON CONFLICT(uid, day) DO UPDATE SET n = n + ?3
+           RETURNING n`,
+        ).bind(caller.uid, day, fresh.length).first();
+        const total = Number(quota && quota.n) || fresh.length;
+        const before = total - fresh.length;
+        // Worker variable VIEW_DAILY_CAP (optional) overrides it - e.g. 1
+        // on fly-dev-worker to test the cap with two videos.
+        const cap = Number(env.VIEW_DAILY_CAP) > 0
+          ? Number(env.VIEW_DAILY_CAP) : VIEW_DAILY_CAP;
+        const allowed = Math.max(0, Math.min(fresh.length, cap - before));
+        counted = fresh.slice(0, allowed);
+      } catch (err) {
+        console.log('view quota failed', err.message);
+      }
+    }
+    if (counted.length > 0) {
       const bump = env.SEARCH_DB.prepare(
         `INSERT INTO view_pending (post_id, n) VALUES (?1, 1)
          ON CONFLICT(post_id) DO UPDATE SET n = n + 1`);
-      await env.SEARCH_DB.batch(fresh.map((id) => bump.bind(id)));
+      await env.SEARCH_DB.batch(counted.map((id) => bump.bind(id)));
       viewFlushSoon(env, ctx);
+    }
+    // Now and then drop quota rows older than 2 days.
+    if (Math.random() < 0.01) {
+      const old = new Date(now - 2 * 86400000).toISOString().slice(0, 10);
+      await env.SEARCH_DB.prepare('DELETE FROM view_quota WHERE day < ?1')
+        .bind(old).run();
     }
     // Now and then keep only the newest SEEN_KEEP per account.
     if (Math.random() < 0.02) {
@@ -3936,7 +3979,7 @@ async function handleSeenAdd(body, env, caller, ctx) {
            ORDER BY at DESC LIMIT 1 OFFSET ?2)`,
       ).bind(caller.uid, SEEN_KEEP).run();
     }
-    return jsonResponse({ ok: true, added: ids.length });
+    return jsonResponse({ ok: true, added: ids.length, views: counted.length });
   } catch (err) {
     return jsonResponse({ error: `seen-add failed: ${err.message}` }, 500);
   }
