@@ -456,7 +456,7 @@ export default {
           until: new Date(banUntil).toISOString(),
         }, 403);
       }
-      return handleUploadVideo(request, env);
+      return handleUploadVideo(request, env, caller);
     }
     if (path === '/upload-image') {
       return handleUploadImage(request, env, caller);
@@ -769,11 +769,57 @@ async function handleTokenRequest(body, env, caller) {
 //     dropped connection, Bunny rejecting the file), the slot is DELETED,
 //     so no empty "Processing" video is left behind on Bunny - and the
 //     app gets an error instead of a video id, so no post points at it.
-async function handleUploadVideo(request, env) {
+//
+// 2 Dec 2026 (bug B6): any signed-in account could upload without end -
+// Bunny charges encoding per minute and the balance is small (at $0 every
+// video stops). Now: at most VIDEO_UPLOAD_DAILY_CAP videos per account in
+// any 24 hours (answer 429 {error: 'upload_limit'} BEFORE a Bunny slot is
+// made), and every upload is written to D1 `video_uploads` with its
+// uploader, so Delete account (/delete-my-media) also removes uploads
+// that never became a post. Without SEARCH_DB, or if D1 fails, uploads
+// still work (fail-open). Worker variable VIDEO_UPLOAD_DAILY_CAP
+// (optional) overrides the number (e.g. 1 to test).
+const VIDEO_UPLOAD_DAILY_CAP = 30;
+
+async function videoUploadsLast24h(env, uid) {
+  if (!env.SEARCH_DB || !isSafeUid(uid)) return 0;
+  try {
+    await ensureSearchSchema(env);
+    const row = await env.SEARCH_DB.prepare(
+      'SELECT COUNT(*) AS n FROM video_uploads WHERE uid = ?1 AND at > ?2',
+    ).bind(uid, Date.now() - 86400000).first();
+    return Number(row && row.n) || 0;
+  } catch (err) {
+    console.log('upload count failed', err.message);
+    return 0;
+  }
+}
+
+async function recordVideoUpload(env, uid, videoId) {
+  if (!env.SEARCH_DB || !isSafeUid(uid) || !videoId) return;
+  try {
+    await ensureSearchSchema(env);
+    await env.SEARCH_DB.prepare(
+      'INSERT OR IGNORE INTO video_uploads (video_id, uid, at) VALUES (?1, ?2, ?3)',
+    ).bind(String(videoId), uid, Date.now()).run();
+  } catch (err) {
+    console.log('upload record failed', err.message);
+  }
+}
+
+async function handleUploadVideo(request, env, caller) {
   if (!env.BUNNY_LIBRARY_ID || !env.BUNNY_API_KEY) {
     return new Response('Bunny Stream is not configured on this Worker', {
       status: 500,
     });
+  }
+  const uploaderUid = caller && isSafeUid(caller.uid) ? caller.uid : null;
+  if (uploaderUid) {
+    const cap = Number(env.VIDEO_UPLOAD_DAILY_CAP) > 0
+      ? Number(env.VIDEO_UPLOAD_DAILY_CAP) : VIDEO_UPLOAD_DAILY_CAP;
+    if (await videoUploadsLast24h(env, uploaderUid) >= cap) {
+      return jsonResponse({ error: 'upload_limit', limit: cap }, 429);
+    }
   }
   const title = request.headers.get('X-Video-Title') || 'Fly video';
 
@@ -842,6 +888,7 @@ async function handleUploadVideo(request, env) {
       });
     }
 
+    if (uploaderUid) await recordVideoUpload(env, uploaderUid, videoId);
     return new Response(JSON.stringify({ videoId }), {
       headers: { 'Content-Type': 'application/json' },
     });
@@ -893,9 +940,24 @@ async function handleDeleteMyMedia(body, env, caller) {
       firestoreQueryEq(env, dbToken, 'posts', 'userId', uid, 500),
       firestoreQueryEq(env, dbToken, 'stories', 'userId', uid, 200),
     ]);
-    const videos = [...new Set([...posts, ...stories]
-      .map((d) => stringField(d.fields, 'bunnyVideoId'))
-      .filter((v) => BUNNY_GUID_RE.test(v)))].sort();
+    // 2 Dec 2026 (B6): plus every video I uploaded (D1 video_uploads) -
+    // also those that never became a post (upload done, post failed).
+    let uploaded = [];
+    if (env.SEARCH_DB) {
+      try {
+        await ensureSearchSchema(env);
+        const r = await env.SEARCH_DB.prepare(
+          'SELECT video_id FROM video_uploads WHERE uid = ?1 LIMIT 2000',
+        ).bind(uid).all();
+        uploaded = ((r && r.results) || []).map((x) => String(x.video_id));
+      } catch (err) {
+        console.log('delete-my-media: video_uploads read failed', err.message);
+      }
+    }
+    const videos = [...new Set([
+      ...[...posts, ...stories].map((d) => stringField(d.fields, 'bunnyVideoId')),
+      ...uploaded,
+    ].filter((v) => BUNNY_GUID_RE.test(v)))].sort();
 
     let files = [];
     let storageOk = true;
@@ -930,6 +992,13 @@ async function handleDeleteMyMedia(body, env, caller) {
     const nextOffset = videoOffset + videoBatch.length;
     const videosLeft = Math.max(0, videos.length - nextOffset);
     const filesLeft = files.length - fileBatch.length;
+    // All my videos are gone -> forget my upload rows too (B6).
+    if (videosLeft === 0 && env.SEARCH_DB && uploaded.length) {
+      try {
+        await env.SEARCH_DB.prepare('DELETE FROM video_uploads WHERE uid = ?1')
+          .bind(uid).run();
+      } catch (_) {}
+    }
     return jsonResponse({
       done: videosLeft === 0 && filesLeft === 0,
       videoOffset: nextOffset,
@@ -2555,6 +2624,14 @@ async function ensureSearchSchema(env) {
     `CREATE TABLE IF NOT EXISTS view_quota (
        uid TEXT NOT NULL, day TEXT NOT NULL, n INTEGER NOT NULL,
        PRIMARY KEY (uid, day)) WITHOUT ROWID`,
+    // 2 Dec 2026 (bug B6): every Bunny Stream video uploaded through
+    // /upload-video, with its uploader - for the per-account limit and so
+    // Delete account also removes uploads that never became a post.
+    `CREATE TABLE IF NOT EXISTS video_uploads (
+       video_id TEXT PRIMARY KEY, uid TEXT NOT NULL, at INTEGER NOT NULL)
+       WITHOUT ROWID`,
+    `CREATE INDEX IF NOT EXISTS video_uploads_uid_at
+       ON video_uploads(uid, at)`,
   ];
   await env.SEARCH_DB.batch(statements.map((sql) => env.SEARCH_DB.prepare(sql)));
   searchSchemaReady = true;

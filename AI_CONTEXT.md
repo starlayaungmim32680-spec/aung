@@ -81,7 +81,9 @@
 > migration) Ko does later. Then step 3 (rules). 2 Dec 15:28: **B4 + B3
 > FIXED on DEV** (`FlyDev-bn263361439.apk`) - see the 2 Dec 15:28 entry.
 > 2 Dec 16:22: **B5 FIXED on DEV** (Worker only, daily view cap) - see the
-> 2 Dec 16:22 entry. Next on the bug list: B6 (/upload-video limit)._
+> 2 Dec 16:22 entry. 2 Dec 16:47: **B6 FIXED on DEV** (Worker only,
+> upload cap) - see the 2 Dec 16:47 entry. Next on the bug list: B10
+> (push token after Sign out), then B7 / B8._
 > _Latest small update: 1 Oct 2026 — chat photos/voice notes moved from
 > Cloudinary to Bunny Storage; chat streams built once; note on networks
 > that can't reach Firestore; Messenger-style Sent/Delivered/Seen and
@@ -3015,6 +3017,25 @@ OK). Play Console: Terms URL =
 > deploy). D1 console (Cloudflare -> D1 -> fly-search-dev -> Console) is
 > the quickest way to check these tables._
 >
+> _2 Dec 2026 (16:47) - **B6 (/upload-video had no limit) FIXED on DEV**
+> (Worker only, no APK; fly-dev-worker; PROD Worker later with the other
+> PROD steps). `handleUploadVideo(request, env, caller)`: before a Bunny
+> slot is made, `videoUploadsLast24h` counts the caller's rows in the new
+> D1 table **`video_uploads (video_id PK, uid, at)`** (+ index uid, at;
+> in `ensureSearchSchema`); at **`VIDEO_UPLOAD_DAILY_CAP` = 30** in any
+> 24 h -> `429 {error: 'upload_limit', limit}` (no Bunny cost). A
+> finished upload is recorded with `recordVideoUpload`. Fail-open if D1
+> is missing / fails. Optional Worker variable `VIDEO_UPLOAD_DAILY_CAP`
+> overrides 30. `/delete-my-media` now also deletes every video in
+> `video_uploads` for the caller (uploads that never became a post) and
+> removes those rows once no videos are left. Posts and stories share the
+> cap. Ko's test with the variable = 1: first upload OK (row
+> `jYtU...` / `2eb84e45-...`), second -> app showed `Upload failed (429):
+> {"error":"upload_limit","limit":1}` with Retry; the test variable then
+> deleted. **Later (next APK, small):** `video_upload_service.dart` shows
+> that raw text - map 429 `upload_limit` to a friendly line ("You've
+> posted a lot today - try again tomorrow") like `posting_banned`._
+>
 >
 > _Last checked against the code: 27 Sep 2026 (commit `5955a16`) — fixed
 > the nav-bar description, package list and feature list, and added Sky
@@ -4937,7 +4958,8 @@ reproduced on a phone). Order agreed: 2 -> 1 -> 4+3 -> 5 -> 6.
       = +1 view, also private posts the caller can't see; new accounts =
       unlimited fake views. Fix: per-uid daily cap in D1 and/or check the
       ids exist (and are 'everyone' or allowed) before counting.
-  B6. **`/upload-video` has no limit** - any signed-in account can upload
+  B6. **FIXED on DEV 2 Dec 2026 (16:47 entry, 30 uploads / 24 h).**
+      **`/upload-video` has no limit** - any signed-in account can upload
       without end (Bunny encoding ~$0.05/min, balance small, no
       auto-recharge = all videos stop at $0); uploads never turned into a
       post have no owner record, so Delete account can't remove them.
