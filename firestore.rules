@@ -271,12 +271,36 @@ service cloud.firestore {
         allow update: if false;
       }
 
-      // Anyone may drop a notification in, signed as themselves; only the
+      // Others drop a notification in, signed as themselves; only the
       // owner can read / mark seen / clear them.
+      // 2 Dec 2026 (bug B8): before, any signed-in user could drop ANY doc
+      // here (only fromId == me was checked) - also someone I blocked, also
+      // a fake 'moderation' notice ("your account will be deleted...") or
+      // a huge text. Now a client may only create the kinds the app makes,
+      // never to myself, never between blocked people, with the app's
+      // fields only, text <= 4000 chars (a long chat message still fits),
+      // seen == false. 'moderation' notices come only from the Worker
+      // (service account - rules don't apply to it).
       match /notifications/{notifId} {
         allow read, update, delete: if isMe(uid);
         allow create: if signedIn()
-          && request.resource.data.fromId == request.auth.uid;
+          && request.resource.data.fromId == request.auth.uid
+          && uid != request.auth.uid
+          && !blockedBetween(uid, request.auth.uid)
+          && request.resource.data.type in ['reaction', 'comment', 'reply',
+               'comment_reaction', 'message', 'follow', 'friend_request',
+               'friend_accept']
+          && request.resource.data.keys().hasOnly(['type', 'text',
+               'fromId', 'fromName', 'fromPhoto', 'seen', 'createdAt',
+               'postId', 'replyKind', 'commentId', 'commentText',
+               'isReply', 'targetId'])
+          && request.resource.data.get('seen', false) == false
+          && request.resource.data.get('text', '') is string
+          && request.resource.data.get('text', '').size() <= 4000
+          && request.resource.data.get('fromName', '') is string
+          && request.resource.data.get('fromName', '').size() <= 80
+          && request.resource.data.get('commentText', '') is string
+          && request.resource.data.get('commentText', '').size() <= 4000;
       }
 
       match /blocked/{blockedId} {

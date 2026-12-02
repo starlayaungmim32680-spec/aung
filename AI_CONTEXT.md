@@ -83,8 +83,9 @@
 > 2 Dec 16:22: **B5 FIXED on DEV** (Worker only, daily view cap) - see the
 > 2 Dec 16:22 entry. 2 Dec 16:47: **B6 FIXED on DEV** (Worker only,
 > upload cap) - see the 2 Dec 16:47 entry. 2 Dec 20:58: **B10 FIXED on
-> DEV** (`FlyDev-bn263362011.apk`) - see the 2 Dec 20:58 entry. Next on
-> the bug list: B7 / B8, then all the PROD steps._
+> DEV** (`FlyDev-bn263362011.apk`) - see the 2 Dec 20:58 entry. 2 Dec
+> 21:56: **B8 FIXED on DEV** (rules only; PROD publish not yet) - see the
+> 2 Dec 21:56 entry. Next on the bug list: B7, then all the PROD steps._
 > _Latest small update: 1 Oct 2026 — chat photos/voice notes moved from
 > Cloudinary to Bunny Storage; chat streams built once; note on networks
 > that can't reach Firestore; Messenger-style Sent/Delivered/Seen and
@@ -3059,6 +3060,26 @@ OK). Play Console: Terms URL =
 > true for up to the 60 s staleness window after Log out (presence
 > heartbeat) - small, left as is._
 >
+> _2 Dec 2026 (21:56) - **B8 (notification spam) FIXED on DEV**
+> (`firestore.rules` only, no APK; published on fly-dev-58b29 only -
+> **aung-1756e still has the old rule**, publish it with the other PROD
+> steps; safe for the old PROD app, it writes the same kinds/fields).
+> `users/{uid}/notifications` create now also needs: `uid != me`,
+> `!blockedBetween(uid, me)`, `type in ['reaction', 'comment', 'reply',
+> 'comment_reaction', 'message', 'follow', 'friend_request',
+> 'friend_accept']` (**'moderation' only from the Worker** - a fake
+> "your account will be deleted" notice was possible before), only the
+> app's fields (`type, text, fromId, fromName, fromPhoto, seen,
+> createdAt, postId, replyKind, commentId, commentText, isReply,
+> targetId`), `seen == false`, `text` / `commentText` strings <= 4000,
+> `fromName` <= 80. All 10 app places that create notifications were
+> checked against it (friend_service `_notify`, public_profile /
+> home_post_info follow, chat `_notifyOther`, story reply, home_comments
+> comment / reply / comment_reaction, home_video_post
+> `_createNotification`). Ko's DEV test: like, comment, chat message and
+> reply notifications all still arrive. Note: `blockedBetween` = 2 extra
+> reads per notification create._
+>
 >
 > _Last checked against the code: 27 Sep 2026 (commit `5955a16`) — fixed
 > the nav-bar description, package list and feature list, and added Sky
@@ -4990,7 +5011,8 @@ reproduced on a phone). Order agreed: 2 -> 1 -> 4+3 -> 5 -> 6.
   B7. **Delete account half-done on a network drop** - Bunny files are
       deleted FIRST, then posts one by one; a failure in between leaves a
       live account with dead videos and a cleared watched list.
-  B8. **Notification spam** - `users/{uid}/notifications` create only
+  B8. **FIXED on DEV 2 Dec 2026 (21:56 entry; PROD rules not yet).**
+      **Notification spam** - `users/{uid}/notifications` create only
       checks `fromId == me`: anyone (even someone I blocked) can drop any
       text into my notifications.
   B10. **FIXED on DEV 2 Dec 2026 (20:58 entry).** **Push token stays
