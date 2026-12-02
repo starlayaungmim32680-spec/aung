@@ -90,8 +90,11 @@
 > **B11** (a repost whose video is gone shows an empty, unplayable video -
 > must say WHY). 3 Dec 01:05: **B11 FIXED on DEV**
 > (`FlyDev-bn263362350.apk`, rules + Worker deployed on DEV) - see the
-> 3 Dec 01:05 entry. Next: B12 (change who can see a posted video) /
-> friendly upload_limit text, then all the PROD steps._
+> 3 Dec 01:05 entry. 3 Dec 01:52: **B12 FIXED on DEV**
+> (`FlyDev-bn263370122.apk`, app only) - the owner can change who can
+> watch a posted video (••• menu), and the upload cap shows a friendly
+> line; see the 3 Dec 01:52 entry. Next: all the PROD steps (B9 coins
+> later)._
 > _Latest small update: 1 Oct 2026 — chat photos/voice notes moved from
 > Cloudinary to Bunny Storage; chat streams built once; note on networks
 > that can't reach Firestore; Messenger-style Sent/Delivered/Seen and
@@ -3041,7 +3044,8 @@ OK). Play Console: Terms URL =
 > `jYtU...` / `2eb84e45-...`), second -> app showed `Upload failed (429):
 > {"error":"upload_limit","limit":1}` with Retry. (The test variable
 > was NOT deleted that day - Ko hit `limit:1` again on 3 Dec 00:32 and
-> deleted it then; fly-dev-worker now uses the default 30.) **Later (next APK, small):** `video_upload_service.dart` shows
+> deleted it then; fly-dev-worker now uses the default 30.) The raw text
+> was replaced by a friendly line on 3 Dec 2026 (01:52 entry, B12 APK). **Later (next APK, small):** `video_upload_service.dart` shows
 > that raw text - map 429 `upload_limit` to a friendly line ("You've
 > posted a lot today - try again tomorrow") like `posting_banned`._
 >
@@ -3132,6 +3136,29 @@ OK). Play Console: Terms URL =
 > - all OK. removed / hidden not tested on a phone (admin page only).
 > Note: the profile grid tile of a gone repost still shows the copied
 > thumbnail (the reason shows on tap) - small, optional later._
+>
+> _3 Dec 2026 (01:52) - **B12 (couldn't change who can watch a video
+> after posting) FIXED on DEV** (app only, no rules / Worker change;
+> `FlyDev-bn263370122.apk`, 223.2 s; 5c `Couldn't change who can watch.
+> Check your connection and try again.` True / `Could not send the
+> report. Please try again.` False). PROD with the next PROD APK.
+> `home_video_post.dart` `_showMyPostSheet`: the "Who can watch: <label>"
+> row is now shown for EVERY audience (was: only non-Everyone, info only)
+> with a "Change" trailing text; not shown while under review (the rules
+> refuse an audience change on a hidden / limited post). Tap ->
+> `_changeMyPostAudience` -> `showAudiencePicker` (post_audience.dart, the
+> same sheet as the Post screen) -> `posts/{id}.update({audience})` (15 s
+> timeout) -> SnackBar "Who can watch: <emoji> <label>" and
+> `SearchService.indexPost` (Worker `/search-index-post` re-reads the post:
+> Everyone = indexed, any other audience = removed from Search). For You
+> follows at the next rebuild (~5 min). Others' reposts of a now-private
+> video show B11's "<name> changed who can see it.". `home_screen.dart`
+> imports `../search_service.dart` (show SearchService).
+> `video_upload_service.dart`: 429 `upload_limit` -> "You've reached
+> today's upload limit. Please try again tomorrow." with
+> `isPostingBan: true` (so posts and stories show it without Retry, like
+> a posting pause). Ko's test (2 phones): Everyone -> Only me -> the
+> other phone can't watch it; back to Everyone -> watchable again. OK._
 >
 >
 > _Last checked against the code: 27 Sep 2026 (commit `5955a16`) — fixed
@@ -5068,8 +5095,8 @@ reproduced on a phone). Order agreed: 2 -> 1 -> 4+3 -> 5 -> 6.
       that can't play. Ko wants a clear message with the REASON each time.
       **FIXED on DEV 3 Dec 2026 (01:05 entry).** PROD: rules (postStatus)
       on aung-1756e + prod Worker + PROD APK.
-  B12. **Can't change who can see a video after posting** (Ko, 3 Dec
-      00:46) - the audience (Everyone / Friends / Only me) is only picked
+  B12. **FIXED on DEV 3 Dec 2026 (01:52 entry).** **Can't change who
+      can see a video after posting** (Ko, 3 Dec 00:46) - the audience (Everyone / Friends / Only me) is only picked
       in `upload_screen.dart`; the video's ••• menu has only Delete. Add
       "Who can see this video" to the owner's ••• menu (reuse
       `post_audience.dart` picker; rules already let the owner change

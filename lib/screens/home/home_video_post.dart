@@ -2845,10 +2845,11 @@ class _VideoPostItemState extends State<_VideoPostItem>
     HapticFeedback.selectionClick();
     final bool underReview = isUnderReview(post);
     // 1 Nov 2026: who can watch, shown here instead of a chip on the video.
-    // Not while under review - then the Worker changed the audience and the
-    // review row explains it.
+    // 3 Dec 2026 (B12): always shown and TAPPABLE - the owner can change it
+    // after posting. Not while under review - then the Worker changed the
+    // audience, the rules refuse a change, and the review row explains it.
     final PostAudience audience = audienceOf(post);
-    final bool showAudience = !underReview && !audience.isPublic;
+    final bool showAudience = !underReview;
     showModalBottomSheet(
       context: context,
       backgroundColor: const Color(0xFF1E1E1E),
@@ -2902,6 +2903,14 @@ class _VideoPostItemState extends State<_VideoPostItem>
                   subtitle: Text(audience.description,
                       style:
                           const TextStyle(color: Colors.white54, fontSize: 12)),
+                  trailing: const Text('Change',
+                      style: TextStyle(
+                          color: Color(0xFF9C4DFF),
+                          fontWeight: FontWeight.w600)),
+                  onTap: () {
+                    Navigator.pop(sheetContext);
+                    _changeMyPostAudience(audience);
+                  },
                 ),
               ],
               const SizedBox(height: 8),
@@ -2910,6 +2919,37 @@ class _VideoPostItemState extends State<_VideoPostItem>
         );
       },
     );
+  }
+
+  // 3 Dec 2026 (B12): change who can watch MY video after posting (same
+  // picker as the Post screen). The rules already let the owner change
+  // `audience` (not while hidden / limited by reports). Then the Worker
+  // re-checks Search for this post (/search-index-post): an Everyone post
+  // is indexed, any other audience is removed from Search. For You drops
+  // or adds it at the next rebuild (cron, ~5 min). Other people's reposts
+  // of a video that is no longer theirs to see show "<name> changed who
+  // can see it." (B11).
+  Future<void> _changeMyPostAudience(PostAudience current) async {
+    if (!_isMyPost || widget.postId.isEmpty) return;
+    final PostAudience? picked = await showAudiencePicker(context, current);
+    if (picked == null || picked == current || !mounted) return;
+    final ScaffoldMessengerState messenger = ScaffoldMessenger.of(context);
+    try {
+      await FirebaseFirestore.instance
+          .collection('posts')
+          .doc(widget.postId)
+          .update({'audience': picked.id}).timeout(const Duration(seconds: 15));
+      HapticFeedback.mediumImpact();
+      unawaited(SearchService.indexPost(widget.postId));
+      messenger.showSnackBar(SnackBar(
+        content: Text('Who can watch: ${picked.emoji} ${picked.label}'),
+      ));
+    } catch (_) {
+      messenger.showSnackBar(const SnackBar(
+        content: Text(
+            "Couldn't change who can watch. Check your connection and try again."),
+      ));
+    }
   }
 
   // Same dialog and delete as Profile's _confirmDelete (profile_screen.dart).

@@ -47,6 +47,7 @@ import 'server_feed.dart';
 import 'live_sky.dart';
 import 'call_push_service.dart' show sendActivityPush;
 import '../block_service.dart';
+import '../search_service.dart' show SearchService;
 
 // Pieces of this screen that live in their own files (same library).
 part 'home/home_fx_widgets.dart';

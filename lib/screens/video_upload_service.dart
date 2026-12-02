@@ -115,7 +115,9 @@ class VideoUploadException implements Exception {
   final bool isNetworkIssue;
   // 30 Oct 2026: the Worker refused because posting is paused by strikes
   // (403 {error: 'posting_banned', until}) - [message] already says why
-  // and until when (posting_ban.dart).
+  // and until when (posting_ban.dart). 3 Dec 2026: also true for the daily
+  // upload cap (429 {error: 'upload_limit'}) - same handling: show the
+  // message, no Retry (retrying won't help until tomorrow).
   final bool isPostingBan;
 
   const VideoUploadException(this.message,
@@ -305,6 +307,14 @@ Future<String> uploadVideoToBunny({
         until != null
             ? postingBanShortText(until)
             : 'Posting is paused for now because of Community Guidelines strikes.',
+        isPostingBan: true,
+      );
+    }
+    // 3 Dec 2026: the daily upload cap (B6, Worker VIDEO_UPLOAD_DAILY_CAP)
+    // - one plain sentence instead of the raw JSON.
+    if (response.statusCode == 429 && body.contains('upload_limit')) {
+      throw const VideoUploadException(
+        "You've reached today's upload limit. Please try again tomorrow.",
         isPostingBan: true,
       );
     }
