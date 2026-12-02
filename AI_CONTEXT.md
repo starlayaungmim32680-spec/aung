@@ -93,8 +93,10 @@
 > 3 Dec 01:05 entry. 3 Dec 01:52: **B12 FIXED on DEV**
 > (`FlyDev-bn263370122.apk`, app only) - the owner can change who can
 > watch a posted video (••• menu), and the upload cap shows a friendly
-> line; see the 3 Dec 01:52 entry. Next: all the PROD steps (B9 coins
-> later)._
+> line; see the 3 Dec 01:52 entry. 3 Dec 03:12: **ALL bug-hunt fixes
+> are on PROD** (prod Worker deployed, `Fly-bn263370225.apk`,
+> `/migrate-emails` run, B1 step 3 + B8 + B11 rules published on BOTH
+> projects) - see the 3 Dec 03:12 entry. Only B9 (coins) is left._
 > _Latest small update: 1 Oct 2026 — chat photos/voice notes moved from
 > Cloudinary to Bunny Storage; chat streams built once; note on networks
 > that can't reach Firestore; Messenger-style Sent/Delivered/Seen and
@@ -3160,6 +3162,31 @@ OK). Play Console: Terms URL =
 > a posting pause). Ko's test (2 phones): Everyone -> Only me -> the
 > other phone can't watch it; back to Everyone -> watchable again. OK._
 >
+> _3 Dec 2026 (03:12) - **PROD release of the 2 Dec bug hunt - DONE**
+> (B1, B3, B4, B5, B6, B7, B8, B10, B11, B12 + the sign-up fixes; B2 was
+> already on prod). In this order: (1) **prod Worker** live check
+> (`livekit-token-worker` = commit `81a4069`, no diff) -> deployed the
+> current Worker (B1 /feed without userEmail + /migrate-emails, B5 view
+> cap, B6 upload cap, B11 postStatus); `/feed-rebuild` on aung-1756e OK
+> (67 posts scanned, 32 in the list). (2) **PROD APK
+> `Fly-bn263370225.apk`** (230.0 s; 5c `Couldn't change who can watch...`
+> True, `The account that posted it was deleted.` True, `Your account
+> isn't fully deleted yet` True, `Could not send the report. Please try
+> again.` False); Ko installed it on the prod phones and tested: app
+> opens, For You, upload, ••• Who can watch, like / comment
+> notifications - OK. (3) **`/migrate-emails` on the prod Worker** ->
+> "All done" (users, posts, reposts; last page reposts: 2 checked, 2
+> emails removed). (4) **Rules**: live check of aung-1756e (= commit
+> `5d47723`, no diff), then the new `firestore.rules` published on
+> fly-dev-58b29 AND aung-1756e (both projects equal again). New in it,
+> **B1 step 3**: `users` create / update refuse an `email` key; `posts`
+> create and the owner's update refuse `userEmail`; `reposts` create /
+> update refuse `userEmail` (+ B8 notifications and B11 postStatus, now
+> on prod too). Ko's test after publishing (upload, edit name, repost,
+> like / comment notifications) - OK. Old app builds (before
+> `Fly-bn263370225`) now fail when they write an email - every prod phone
+> must have this APK or newer._
+>
 >
 > _Last checked against the code: 27 Sep 2026 (commit `5955a16`) — fixed
 > the nav-bar description, package list and feature list, and added Sky
@@ -5046,7 +5073,8 @@ unanswered):
      Gmail account)?
 
 **Bug hunt 2 Dec 2026 (Ko: "find bugs only"; Play Console / Bunny card /
-Workers Paid moved AFTER these).** Found by reading the code (not yet
+Workers Paid moved AFTER these).** **3 Dec 2026: everything except B9 is
+fixed on DEV AND PROD (3 Dec 03:12 entry).** Found by reading the code (not yet
 reproduced on a phone). Order agreed: 2 -> 1 -> 4+3 -> 5 -> 6.
   B1. **Emails readable by everyone (privacy, Play Data safety).**
       `main.dart` `_ensureUserDoc` + `profile_screen.dart` (~1435) write
@@ -5059,9 +5087,9 @@ reproduced on a phone). Order agreed: 2 -> 1 -> 4+3 -> 5 -> 6.
       fall back to the email's local part. Fix = app (stop writing,
       never show), a Worker migration that removes `email` / `userEmail`
       from old docs, then rules refuse them; maybe split users get/list.
-      **Step 1 (app) and step 2 (Worker) DONE on DEV 2 Dec 2026** (see
-      the 2 Dec 03:44 and 14:14 entries). Left: PROD (Worker deploy,
-      APK, migration - order in the 14:14 entry) and step 3 (rules).
+      **ALL DONE on DEV and PROD 3 Dec 2026** (steps 1-2: the 2 Dec
+      03:44 and 14:14 entries; PROD + step 3 rules: the 3 Dec 03:12
+      entry).
   B2. ~~Post owner could set counts / userId / swap video~~ - **FIXED
       2 Dec 2026** (rules, both projects, see the 2 Dec 00:18 entry).
   B3. **FIXED on DEV 2 Dec 2026 (15:28 entry).** **Views lost if the
@@ -5106,7 +5134,7 @@ reproduced on a phone). Order agreed: 2 -> 1 -> 4+3 -> 5 -> 6.
       half-done on a network drop** - Bunny files are
       deleted FIRST, then posts one by one; a failure in between leaves a
       live account with dead videos and a cleared watched list.
-  B8. **FIXED on DEV 2 Dec 2026 (21:56 entry; PROD rules not yet).**
+  B8. **FIXED on DEV 2 Dec 2026 (21:56 entry); on PROD 3 Dec (03:12).**
       **Notification spam** - `users/{uid}/notifications` create only
       checks `fromId == me`: anyone (even someone I blocked) can drop any
       text into my notifications.

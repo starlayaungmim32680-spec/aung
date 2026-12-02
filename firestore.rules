@@ -251,10 +251,16 @@ service cloud.firestore {
     }
 
     // ================= users =================
+    // 3 Dec 2026 (bug B1 step 3): no email on users / posts / reposts any
+    // more - every signed-in user can read these docs. The app stopped
+    // writing it (2 Dec) and the Worker's /migrate-emails removed the old
+    // ones; now the rules refuse it too.
     match /users/{uid} {
       allow read: if signedIn();
-      allow create: if isMe(uid) && coinsChangeOk();
-      allow update: if isMe(uid) && coinsChangeOk();
+      allow create: if isMe(uid) && coinsChangeOk()
+        && !request.resource.data.keys().hasAny(['email']);
+      allow update: if isMe(uid) && coinsChangeOk()
+        && !request.resource.data.keys().hasAny(['email']);
       allow delete: if isMe(uid);
 
       // users/{uid}/followers/{followerId} - written by the follower
@@ -399,6 +405,7 @@ service cloud.firestore {
              in ['everyone', 'followers', 'friends', 'only_me']
         && !request.resource.data.keys().hasAny(reportFields())
         && !request.resource.data.keys().hasAny(postCountFields())
+        && !request.resource.data.keys().hasAny(['userEmail'])
         && !postingBanned();
       allow update: if signedIn() && (
         (resource.data.userId == request.auth.uid
@@ -412,6 +419,8 @@ service cloud.firestore {
           // works - those go through the *CountStep lines below.
           && !changedKeys().hasAny(postCountFields())
           && !changedKeys().hasAny(['userId'])
+          // 3 Dec 2026 (B1 step 3): never an email on a post.
+          && !request.resource.data.keys().hasAny(['userEmail'])
           && (resource.data.get('videoReady', true) != true
               || !changedKeys().hasAny(['videoUrl', 'bunnyVideoId']))
           && ((resource.data.get('hiddenByReports', false) != true
@@ -547,7 +556,9 @@ service cloud.firestore {
     match /reposts/{repostId} {
       allow read: if signedIn();
       allow create, update: if signedIn()
-        && request.resource.data.sharedBy == request.auth.uid;
+        && request.resource.data.sharedBy == request.auth.uid
+        // 3 Dec 2026 (B1 step 3): never an email on a repost.
+        && !request.resource.data.keys().hasAny(['userEmail']);
       allow delete: if signedIn()
         && resource.data.sharedBy == request.auth.uid;
     }
