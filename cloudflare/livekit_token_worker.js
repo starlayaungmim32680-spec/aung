@@ -208,6 +208,12 @@
 //                         /search-sync-me (1 Dec 2026).
 //  POST /seen-clear      - (1 Dec 2026) deletes all my `seen` rows (called
 //                         by Delete account just before user.delete()).
+//  GET /migrate-emails?token=SEARCH_ADMIN_TOKEN - (2 Dec 2026, bug B1)
+//                         one-time: removes `email` from users docs and
+//                         `userEmail` from posts / reposts docs, and gives
+//                         a user doc with no displayName a "flyer######"
+//                         name. "Next page" links until done; safe to run
+//                         twice.
 //  GET /feed-rebuild?token=SEARCH_ADMIN_TOKEN - rebuilds that list now and
 //                         shows it (Ko's check page). &view=1 = only show
 //                         the current list and its age, no rebuild.
@@ -387,6 +393,10 @@ export default {
     // One-time: comments / shares / saves docs -> post counts (22 Nov 2026).
     if (request.method === 'GET' && url.pathname === '/migrate-counts') {
       return handleMigrateCounts(env, url);
+    }
+    // One-time: emails out of users / posts / reposts (2 Dec 2026, B1).
+    if (request.method === 'GET' && url.pathname === '/migrate-emails') {
+      return handleMigrateEmails(env, url);
     }
     if (request.method === 'GET' && url.pathname === '/moderation-video-test') {
       return handleModerationVideoTest(env, url);
@@ -3488,6 +3498,137 @@ async function handleMigrateCounts(env, url) {
 }
 
 // ---------------------------------------------------------------------
+// Emails out of Firestore (2 Dec 2026, bug B1): GET /migrate-emails
+// ---------------------------------------------------------------------
+// Until 2 Dec 2026 the app wrote the sign-in email on users/{uid}
+// (`email`, readable by every signed-in user) and on every post / repost
+// (`userEmail`, readable by everyone who could see the video). The app no
+// longer writes them (commit bbdb5ad); this page deletes the old copies:
+//   users   - delete `email`; a doc with no displayName (Sign up bug,
+//             21 Oct - 2 Dec 2026) also gets a "flyer######" name, the
+//             same as main.dart gives a new account,
+//   posts   - delete `userEmail`,
+//   reposts - delete `userEmail`.
+// Goes users -> posts -> reposts, 100 docs per page, ONE commit per page
+// (only docs that need a change). Subrequests per page: 1 Google token +
+// 1 list + 1 commit. Running it twice is harmless (nothing left to do).
+// Firebase Auth keeps the email for sign-in - that is not touched.
+const MIGRATE_EMAIL_STEPS = [
+  { what: 'users', mask: ['email', 'displayName'] },
+  { what: 'posts', mask: ['userEmail'] },
+  { what: 'reposts', mask: ['userEmail'] },
+];
+async function handleMigrateEmails(env, url) {
+  const html = (body) =>
+    new Response(
+      `<!doctype html><meta name="viewport" content="width=device-width">` +
+        `<body style="font-family:sans-serif;padding:24px;max-width:640px">` +
+        `${body}</body>`,
+      { headers: { 'Content-Type': 'text/html; charset=utf-8' } },
+    );
+  const token = url.searchParams.get('token') || '';
+  if (!env.SEARCH_ADMIN_TOKEN || token !== env.SEARCH_ADMIN_TOKEN) {
+    return new Response('Not allowed', { status: 403 });
+  }
+  let stepIndex = MIGRATE_EMAIL_STEPS.findIndex(
+    (s) => s.what === (url.searchParams.get('what') || 'users'));
+  if (stepIndex < 0) stepIndex = 0;
+  const step = MIGRATE_EMAIL_STEPS[stepIndex];
+  const pageToken = url.searchParams.get('page') || '';
+  const counts = {
+    seen: Number(url.searchParams.get('seen') || '0') || 0,
+    cleaned: Number(url.searchParams.get('cleaned') || '0') || 0,
+    named: Number(url.searchParams.get('named') || '0') || 0,
+  };
+
+  try {
+    const dbToken = await getGoogleAccessToken(env, DATASTORE_SCOPE);
+    const params = new URLSearchParams({ pageSize: '100' });
+    for (const f of step.mask) params.append('mask.fieldPaths', f);
+    if (pageToken) params.set('pageToken', pageToken);
+    const response = await fetch(
+      `${firestoreBase(env)}/${step.what}?${params}`,
+      { headers: { Authorization: `Bearer ${dbToken}` } },
+    );
+    if (!response.ok) {
+      throw new Error(`Firestore list failed: ${await response.text()}`);
+    }
+    const data = await response.json();
+    const docs = data.documents || [];
+
+    const writes = [];
+    const searchRows = []; // new names -> D1 search too
+    for (const d of docs) {
+      const fields = d.fields || {};
+      const id = d.name.split('/').pop();
+      const set = {};
+      const remove = [];
+      if (step.what === 'users') {
+        if ('email' in fields) remove.push('email');
+        const name = fields.displayName && fields.displayName.stringValue;
+        if (!name || !String(name).trim()) {
+          set.displayName = `flyer${100000 + Math.floor(Math.random() * 900000)}`;
+          counts.named++;
+          if (env.SEARCH_DB) {
+            searchRows.push(searchUserStatement(env, id,
+              { displayName: { stringValue: set.displayName } }));
+          }
+        }
+      } else if ('userEmail' in fields) {
+        remove.push('userEmail');
+      }
+      if (remove.length) counts.cleaned++;
+      if (!remove.length && !Object.keys(set).length) continue;
+      writes.push({
+        ...fsUpdateWrite(env, `${step.what}/${id}`, set, remove),
+        currentDocument: { exists: true },
+      });
+    }
+    if (writes.length) await firestoreCommit(env, dbToken, writes);
+    if (searchRows.length) {
+      await ensureSearchSchema(env);
+      await env.SEARCH_DB.batch(searchRows);
+    }
+    counts.seen += docs.length;
+
+    const summary =
+      `<p>Project: <b>${env.FIREBASE_PROJECT_ID}</b></p>` +
+      `<p>Now: <b>${step.what}</b> · checked: <b>${counts.seen}</b> · ` +
+      `emails removed: <b>${counts.cleaned}</b>` +
+      (step.what === 'users' ? ` · names given: <b>${counts.named}</b>` : '') +
+      `</p>`;
+    const done = (s) => `<p>✅ ${s} finished.</p>`;
+    let next = null;
+    let finishedNote = '';
+    if (data.nextPageToken) {
+      next = new URLSearchParams({
+        token, what: step.what, page: data.nextPageToken,
+        seen: String(counts.seen), cleaned: String(counts.cleaned),
+        named: String(counts.named),
+      });
+    } else if (stepIndex + 1 < MIGRATE_EMAIL_STEPS.length) {
+      finishedNote = done(`${step.what}: ${counts.cleaned} emails removed` +
+        (step.what === 'users' ? `, ${counts.named} names given` : ''));
+      next = new URLSearchParams({
+        token, what: MIGRATE_EMAIL_STEPS[stepIndex + 1].what,
+      });
+    }
+    if (next) {
+      return html(
+        `<h2>⏳ Working...</h2>${summary}${finishedNote}` +
+          `<p><a style="font-size:20px" href="/migrate-emails?${next}">` +
+          `Next page →</a></p>`,
+      );
+    }
+    return html(`<h2>🎉 All done</h2>${summary}` +
+      `<p>users, posts and reposts are finished.</p>`);
+  } catch (err) {
+    return html(`<h2>❌ Error</h2><pre>${String(err.message)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;')}</pre>`);
+  }
+}
+
+// ---------------------------------------------------------------------
 // For You feed, made on the server (24 Nov 2026, Scale plan 2 step S2)
 // ---------------------------------------------------------------------
 // Before: EVERY phone read the newest 30 posts + 10 reposts from
@@ -3558,14 +3699,18 @@ const FEED_REFRESH_MIN_MS = 60 * 1000;
 
 // Only the fields the app's _FeedItem needs (home_feeds.dart) - a
 // projection, so Firestore sends less and the KV list stays small.
+// 2 Dec 2026 (bug B1): 'userEmail' removed from both lists - /feed sent
+// every post owner's email to every phone. The app shows the name from
+// users/{userId}; an old list in KV is replaced at the next rebuild
+// (Cron, <= 5 min) or at once with /feed-rebuild.
 const FEED_POST_FIELDS = [
-  'videoUrl', 'caption', 'userEmail', 'videoType', 'userId',
+  'videoUrl', 'caption', 'videoType', 'userId',
   'reactionCount', 'viewCount', 'createdAt', 'videoSpeed', 'filterType',
   'blurBackground', 'textOverlays', 'effectsBaked', 'audience',
   'videoFailed',
 ];
 const FEED_REPOST_FIELDS = [
-  'originalPostId', 'videoUrl', 'caption', 'userEmail', 'videoType',
+  'originalPostId', 'videoUrl', 'caption', 'videoType',
   'originalUserId', 'createdAt', 'note', 'sharedByName', 'sharedBy',
   'sharedByPhoto', 'videoSpeed', 'filterType', 'blurBackground',
   'textOverlays', 'effectsBaked',

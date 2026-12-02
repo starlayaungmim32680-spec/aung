@@ -75,8 +75,10 @@
 > confirmed on DEV** (`FlyDev-bn263360319.apk`) - no new email anywhere,
 > new accounts named `flyer######`, plus 2 old sign-up bugs fixed (no
 > name / no push token after Sign out -> Sign up). See the 2 Dec 03:44
-> entry. Next: B1 step 2 (Worker: /feed projection + migration), step 3
-> (rules), then PROD._
+> entry. 2 Dec 14:14: **B1 step 2 (Worker) done on DEV** (fly-dev-worker
+> deployed, /feed no longer sends `userEmail`, `/migrate-emails` run -
+> see the 2 Dec 14:14 entry). PROD (Worker live check + deploy, APK,
+> migration) Ko does later. Then step 3 (rules)._
 > _Latest small update: 1 Oct 2026 — chat photos/voice notes moved from
 > Cloudinary to Bunny Storage; chat streams built once; note on networks
 > that can't reach Firestore; Messenger-style Sent/Delivered/Seen and
@@ -2941,6 +2943,28 @@ OK). Play Console: Terms URL =
 > `userEmail` from posts / reposts, and giving nameless users a flyer
 > name), step 3 rules (refuse `email` / `userEmail`) after the PROD APK._
 >
+> _2 Dec 2026 (14:14) - **B1 step 2 (Worker): DONE on DEV only.** Live
+> check first (fly-dev-worker = repo, no diff). Changes in
+> `cloudflare/livekit_token_worker.js`: (1) `'userEmail'` removed from
+> `FEED_POST_FIELDS` and `FEED_REPOST_FIELDS` - /feed had sent every post
+> owner's email to every phone; (2) new one-time page **`GET
+> /migrate-emails?token=SEARCH_ADMIN_TOKEN`** (`handleMigrateEmails`,
+> `MIGRATE_EMAIL_STEPS`): users -> posts -> reposts, 100 docs a page, one
+> commit a page, "Next page" links; deletes `email` (users) /
+> `userEmail` (posts, reposts); a user doc with no displayName gets
+> `flyer######` (also upserted into D1 search via
+> `searchUserStatement`); safe to run twice; Firebase Auth's sign-in
+> address untouched. Ko on DEV: deployed fly-dev-worker, /feed-rebuild
+> OK (29 items), /migrate-emails -> "All done" (reposts page: 1 checked,
+> 0 - that repost was made with the new APK); Firestore checked:
+> `0tws2...` no email field, `ZhvOmu...` (Oct 21, nameless) now
+> `flyer135958`, old post `zFrpPT1C6uQ2iYEMLtcU` no userEmail. **PROD
+> still to do (Ko: later), in this order:** live-check
+> `livekit-token-worker` -> deploy it (stops the /feed leak at once; the
+> old app shows a blank owner name only while the profile loads) -> PROD
+> APK (B1 step 1) -> `/migrate-emails` on the prod Worker (only AFTER the
+> PROD APK - the old app keeps writing them) -> B1 step 3 rules._
+>
 >
 > _Last checked against the code: 27 Sep 2026 (commit `5955a16`) — fixed
 > the nav-bar description, package list and feature list, and added Sky
@@ -4840,9 +4864,9 @@ reproduced on a phone). Order agreed: 2 -> 1 -> 4+3 -> 5 -> 6.
       fall back to the email's local part. Fix = app (stop writing,
       never show), a Worker migration that removes `email` / `userEmail`
       from old docs, then rules refuse them; maybe split users get/list.
-      **Step 1 (app) DONE on DEV 2 Dec 2026** (see the 2 Dec 03:44
-      entry); steps 2 (Worker /feed fields + migration) and 3 (rules)
-      and PROD are next.
+      **Step 1 (app) and step 2 (Worker) DONE on DEV 2 Dec 2026** (see
+      the 2 Dec 03:44 and 14:14 entries). Left: PROD (Worker deploy,
+      APK, migration - order in the 14:14 entry) and step 3 (rules).
   B2. ~~Post owner could set counts / userId / swap video~~ - **FIXED
       2 Dec 2026** (rules, both projects, see the 2 Dec 00:18 entry).
   B3. **Views lost if the app closes within 20 s** - `WatchedVideos.
