@@ -241,6 +241,40 @@ class ProfileScreen extends StatelessWidget {
       final firestore = FirebaseFirestore.instance;
       final uid = user.uid;
 
+      // 2 Dec 2026 (bug B7): if the phone lost its connection half-way,
+      // the account stayed alive with its videos already deleted on Bunny
+      // ("Couldn't load" posts in everyone's feed) and nothing said so.
+      // Now: (1) my posts are HIDDEN first (audience 'only_me', one batch
+      // write) and my reposts / live doc removed - before any file is
+      // deleted; (2) posts and stories are deleted in batches (fewer round
+      // trips, quicker); (3) every step can safely run again, and a failure
+      // says "tap Delete account again to finish" instead of a raw error.
+      final ownPosts = await firestore
+          .collection('posts')
+          .where('userId', isEqualTo: uid)
+          .get();
+      await _batchedWrites(
+        firestore,
+        ownPosts.docs
+            .where((d) => (d.data()['audience'] as String?) != 'only_me')
+            .map((d) => d.reference),
+        (WriteBatch b, DocumentReference ref) =>
+            b.update(ref, {'audience': 'only_me'}),
+      );
+      final ownReposts = await firestore
+          .collection('reposts')
+          .where('sharedBy', isEqualTo: uid)
+          .get();
+      await _batchedWrites(
+        firestore,
+        ownReposts.docs.map((d) => d.reference),
+        (WriteBatch b, DocumentReference ref) => b.delete(ref),
+      );
+      // A live stream left marked as live would keep showing up.
+      try {
+        await firestore.collection('liveStreams').doc(uid).delete();
+      } catch (_) {}
+
       // 2 Nov 2026: my files on Bunny (videos of my posts + stories,
       // profile / story / chat photos, voice notes). Must run BEFORE the
       // post / story docs below are deleted - the Worker reads them to
@@ -256,13 +290,12 @@ class ProfileScreen extends StatelessWidget {
       // Posts store their owner as `userId` (see upload_screen.dart). This
       // used to query a non-existent `ownerId` field, so a deleted
       // account's videos were silently left behind in everyone's feed.
-      final ownPosts = await firestore
-          .collection('posts')
-          .where('userId', isEqualTo: uid)
-          .get();
-      for (final doc in ownPosts.docs) {
-        await doc.reference.delete();
-      }
+      // (B7: the list read above, deleted in batches.)
+      await _batchedWrites(
+        firestore,
+        ownPosts.docs.map((d) => d.reference),
+        (WriteBatch b, DocumentReference ref) => b.delete(ref),
+      );
 
       // Shared sounds: mark removed (the only change the Firestore rules
       // let an owner make) so they disappear from the sounds library and
@@ -302,26 +335,16 @@ class ProfileScreen extends StatelessWidget {
       // blocks (4 Oct 2026) - see _deleteSocialData below.
       await _deleteSocialData(firestore, uid);
 
-      // A live stream left marked as live would keep showing up.
-      try {
-        await firestore.collection('liveStreams').doc(uid).delete();
-      } catch (_) {}
-
-      final ownReposts = await firestore
-          .collection('reposts')
-          .where('sharedBy', isEqualTo: uid)
-          .get();
-      for (final doc in ownReposts.docs) {
-        await doc.reference.delete();
-      }
-
+      // (B7: live doc and reposts are removed at the start now.)
       final ownStories = await firestore
           .collection('stories')
           .where('userId', isEqualTo: uid)
           .get();
-      for (final doc in ownStories.docs) {
-        await doc.reference.delete();
-      }
+      await _batchedWrites(
+        firestore,
+        ownStories.docs.map((d) => d.reference),
+        (WriteBatch b, DocumentReference ref) => b.delete(ref),
+      );
 
       await firestore.collection('users').doc(uid).delete();
 
@@ -362,12 +385,39 @@ class ProfileScreen extends StatelessWidget {
             .showSnackBar(SnackBar(content: Text(message)));
       }
     } catch (e) {
+      // B7: every step can run again - say so plainly.
+      debugPrint('delete account failed: $e');
       if (context.mounted) {
         Navigator.pop(context); // close loading dialog
-        ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Could not delete account: $e')));
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          duration: Duration(seconds: 8),
+          content: Text(
+              "Your account isn't fully deleted yet - check your connection "
+              'and tap Delete account again to finish.'),
+        ));
       }
     }
+  }
+
+  // 2 Dec 2026 (B7): one write per doc, committed 400 at a time (a batch
+  // holds at most 500) - far fewer round trips than one await per doc.
+  static Future<void> _batchedWrites(
+    FirebaseFirestore firestore,
+    Iterable<DocumentReference> refs,
+    void Function(WriteBatch batch, DocumentReference ref) op,
+  ) async {
+    WriteBatch batch = firestore.batch();
+    int n = 0;
+    for (final DocumentReference ref in refs) {
+      op(batch, ref);
+      n++;
+      if (n == 400) {
+        await batch.commit();
+        batch = firestore.batch();
+        n = 0;
+      }
+    }
+    if (n > 0) await batch.commit();
   }
 
   // "Forgot password?" from the delete-account flow: emails a reset link to

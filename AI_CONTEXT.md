@@ -85,7 +85,10 @@
 > upload cap) - see the 2 Dec 16:47 entry. 2 Dec 20:58: **B10 FIXED on
 > DEV** (`FlyDev-bn263362011.apk`) - see the 2 Dec 20:58 entry. 2 Dec
 > 21:56: **B8 FIXED on DEV** (rules only; PROD publish not yet) - see the
-> 2 Dec 21:56 entry. Next on the bug list: B7, then all the PROD steps._
+> 2 Dec 21:56 entry. 2 Dec 22:59: **B7 FIXED on DEV**
+> (`FlyDev-bn263362221.apk`) - see the 2 Dec 22:59 entry. Ko asked for
+> **B11** (a repost whose video is gone shows an empty, unplayable video -
+> must say WHY); then all the PROD steps._
 > _Latest small update: 1 Oct 2026 — chat photos/voice notes moved from
 > Cloudinary to Bunny Storage; chat streams built once; note on networks
 > that can't reach Firestore; Messenger-style Sent/Delivered/Seen and
@@ -3080,6 +3083,23 @@ OK). Play Console: Terms URL =
 > reply notifications all still arrive. Note: `blockedBetween` = 2 extra
 > reads per notification create._
 >
+> _2 Dec 2026 (22:59) - **B7 (Delete account left half-done on a network
+> drop) FIXED on DEV** (app only, `profile_screen.dart`;
+> `FlyDev-bn263362221.apk`, 208.2 s; 5c `isn't fully deleted yet` True /
+> `Could not send the report. Please try again.` False). PROD with the
+> next PROD APK. `_confirmDeleteAccount` after the password check now:
+> (1) reads my posts once and HIDES them first (`audience: 'only_me'`,
+> batched) and deletes my reposts (batched) + my liveStreams doc - before
+> any Bunny file is deleted; (2) `_deleteMyBunnyMedia` (still before the
+> post / story docs go - the Worker reads them); (3) posts and stories
+> deleted with the new static helper `_batchedWrites` (400 writes per
+> commit) instead of one await per doc; (4) every step can run again; a
+> non-auth failure shows "Your account isn't fully deleted yet - check
+> your connection and tap Delete account again to finish." (8 s) instead
+> of the raw error. Ko's test with a test account (1 video + 1 repost):
+> back to Login; users doc, the post and the repost all gone. Ko then saw
+> B11 (other people's reposts of the deleted video)._
+>
 >
 > _Last checked against the code: 27 Sep 2026 (commit `5955a16`) — fixed
 > the nav-bar description, package list and feature list, and added Sky
@@ -5008,7 +5028,13 @@ reproduced on a phone). Order agreed: 2 -> 1 -> 4+3 -> 5 -> 6.
       auto-recharge = all videos stop at $0); uploads never turned into a
       post have no owner record, so Delete account can't remove them.
       Fix: per-uid daily upload cap + record uid -> videoId in D1.
-  B7. **Delete account half-done on a network drop** - Bunny files are
+  B11. **Repost of a gone video** (Ko, 2 Dec 22:59) - a repost copies
+      the video's url, so when the original is gone (owner deleted it,
+      the owner's account was deleted or closed, or it was removed for
+      the Guidelines) other people's reposts still show an empty video
+      that can't play. Ko wants a clear message with the REASON each time.
+  B7. **FIXED on DEV 2 Dec 2026 (22:59 entry).** **Delete account
+      half-done on a network drop** - Bunny files are
       deleted FIRST, then posts one by one; a failure in between leaves a
       live account with dead videos and a cleared watched list.
   B8. **FIXED on DEV 2 Dec 2026 (21:56 entry; PROD rules not yet).**
