@@ -56,6 +56,32 @@ class WatchedVideos {
   static bool _pushing = false;
   static const int _pushBatch = 20;
 
+  // 2 Dec 2026 (bug B3): _pending is also kept ON THE PHONE
+  // (SharedPreferences 'seen_pending_<uid>'). Before it lived only in
+  // memory: closing the app within the 20 s wait lost those ids for good
+  // (the video was already in the saved watched list, so mark() never
+  // sent it again) - since S3 (1 Dec) that also lost the VIEW. Now the
+  // ids are saved at once, sent when the app goes to the background
+  // (_SeenFlushOnPause), and re-sent at the next start if still unsent.
+  static String _pendingKey(String uid) => 'seen_pending_$uid';
+  static void _savePending() {
+    final String? uid = _uid;
+    if (uid == null) return;
+    final List<String> copy = List<String>.of(_pending);
+    SharedPreferences.getInstance()
+        .then((p) => copy.isEmpty
+            ? p.remove(_pendingKey(uid))
+            : p.setStringList(_pendingKey(uid), copy))
+        .catchError((Object _) => false);
+  }
+
+  /// Sends what is waiting right now (app going to the background).
+  static void flushNow() {
+    if (_pending.isEmpty) return;
+    _pushTimer?.cancel();
+    _push();
+  }
+
   static String? _me() {
     final String? uid = FirebaseAuth.instance.currentUser?.uid;
     if (uid != _uid) {
@@ -78,9 +104,14 @@ class WatchedVideos {
   // listener is added before runApp, so it runs before Home is rebuilt
   // for the new account.
   static StreamSubscription<User?>? _authSub;
+  static _SeenFlushOnPause? _lifecycle;
   static void warmUp() {
     _me();
     _authSub ??= FirebaseAuth.instance.authStateChanges().listen((_) => _me());
+    if (_lifecycle == null) {
+      _lifecycle = _SeenFlushOnPause();
+      WidgetsBinding.instance.addObserver(_lifecycle!);
+    }
   }
 
   static void _load(String? uid) {
@@ -91,6 +122,16 @@ class WatchedVideos {
       if (ids.isNotEmpty) {
         watched.value = <String>{...ids, ...watched.value};
         _checked.addAll(ids);
+      }
+      // B3: ids watched last time but never sent (app closed too soon).
+      final List<String> unsent =
+          p.getStringList(_pendingKey(uid)) ?? const <String>[];
+      if (unsent.isNotEmpty) {
+        for (final String id in unsent) {
+          if (!_pending.contains(id)) _pending.add(id);
+        }
+        _pushTimer?.cancel();
+        _pushTimer = Timer(const Duration(seconds: 3), _push);
       }
       _pullOncePerDay(uid, p);
     }).catchError((Object _) {});
@@ -132,6 +173,7 @@ class WatchedVideos {
         final SharedPreferences p = await SharedPreferences.getInstance();
         await p.remove('watched_$uid');
         await p.remove('watched_pull_$uid');
+        await p.remove(_pendingKey(uid));
       } catch (_) {}
     }
   }
@@ -170,6 +212,7 @@ class WatchedVideos {
   // W3: send newly watched ids to the Worker, a few at a time.
   static void _queuePush(String postId) {
     _pending.add(postId);
+    _savePending();
     _pushTimer?.cancel();
     _pushTimer = Timer(
       Duration(seconds: _pending.length >= _pushBatch ? 0 : 20),
@@ -198,10 +241,14 @@ class WatchedVideos {
       sent = true;
       if (_uid == uid) {
         _pending.removeWhere(batch.contains);
+        _savePending();
       }
     } catch (e) {
       // Kept in _pending - sent with the next one I watch.
-      if (_pending.length > 500) _pending.removeRange(0, _pending.length - 500);
+      if (_pending.length > 500) {
+        _pending.removeRange(0, _pending.length - 500);
+        if (_uid == uid) _savePending();
+      }
       debugPrint('WatchedVideos: seen-add failed ($e)');
     } finally {
       _pushing = false;
@@ -253,6 +300,19 @@ class WatchedVideos {
     }).catchError((Object _) {
       _checked.remove(postId); // try again next time
     });
+  }
+}
+
+// 2 Dec 2026 (bug B3): sends the waiting watched ids as soon as the app
+// goes to the background (the 20 s timer may never fire after that).
+class _SeenFlushOnPause with WidgetsBindingObserver {
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      WatchedVideos.flushNow();
+    }
   }
 }
 

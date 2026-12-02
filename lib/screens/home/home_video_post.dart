@@ -214,7 +214,9 @@ class _VideoPostItemState extends State<_VideoPostItem>
     }
     ReportedPosts.instance.ids.addListener(_onReportedChanged);
     _initializeVideo();
-    _recordView();
+    // 2 Dec 2026 (bug B4): _recordView() no longer runs here (as soon as
+    // the video was BUILT, even a 1 s swipe past or a preloaded neighbour)
+    // - it runs with WatchedVideos.mark after 3 s, see _onVideoProgress.
     if (widget.openCommentsOnStart || widget.burstEmojiOnStart != null) {
       // A beat after the screen slides in, so it reads as a reveal.
       Future.delayed(const Duration(milliseconds: 700), () {
@@ -347,6 +349,8 @@ class _VideoPostItemState extends State<_VideoPostItem>
   }
 
   // Records that the current user viewed this post (counted once per user).
+  // 2 Dec 2026 (B4): called after 3 s of playing (with WatchedVideos.mark),
+  // not when the item is built.
   Future<void> _recordView() async {
     final user = FirebaseAuth.instance.currentUser;
     if (user == null || widget.postId.isEmpty) return;
@@ -738,6 +742,11 @@ class _VideoPostItemState extends State<_VideoPostItem>
                 position.inMilliseconds >= duration.inMilliseconds - 200))) {
       _markedWatched = true;
       WatchedVideos.mark(widget.postId);
+      // 2 Dec 2026 (bug B4): my views doc only now, after 3 s. Before it
+      // was written when the video was built, and a profile tile's
+      // WatchedVideos.check() then found it and counted a view + hid the
+      // video from For You for a video I only swiped past.
+      _recordView();
     }
 
     if (!_endTriggered &&

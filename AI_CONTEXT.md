@@ -78,7 +78,9 @@
 > entry. 2 Dec 14:14: **B1 step 2 (Worker) done on DEV** (fly-dev-worker
 > deployed, /feed no longer sends `userEmail`, `/migrate-emails` run -
 > see the 2 Dec 14:14 entry). PROD (Worker live check + deploy, APK,
-> migration) Ko does later. Then step 3 (rules)._
+> migration) Ko does later. Then step 3 (rules). 2 Dec 15:28: **B4 + B3
+> FIXED on DEV** (`FlyDev-bn263361439.apk`) - see the 2 Dec 15:28 entry.
+> Next on the bug list: B5 (/seen-add fake views)._
 > _Latest small update: 1 Oct 2026 — chat photos/voice notes moved from
 > Cloudinary to Bunny Storage; chat streams built once; note on networks
 > that can't reach Firestore; Messenger-style Sent/Delivered/Seen and
@@ -2965,6 +2967,31 @@ OK). Play Console: Terms URL =
 > APK (B1 step 1) -> `/migrate-emails` on the prod Worker (only AFTER the
 > PROD APK - the old app keeps writing them) -> B1 step 3 rules._
 >
+> _2 Dec 2026 (15:28) - **B4 + B3 (views) FIXED on DEV** (app only, no
+> Worker / rules; `FlyDev-bn263361439.apk`, 238.8 s; 5c `seen_pending_`
+> True / `Could not send the report. Please try again.` False). PROD not
+> yet (goes with the next PROD APK). **B4:** `home_video_post.dart` -
+> `_recordView()` (my `posts/{id}/views/{me}` doc) no longer runs in
+> initState (= as soon as the item was built, also preloaded neighbours /
+> a 1 s swipe past); it now runs right after `WatchedVideos.mark()` in
+> `_onVideoProgress` (3 s played). Before, a profile tile's
+> `WatchedVideos.check()` found that doc and marked the video = +1 view,
+> passport stamp and hidden from For You for a video never watched. Also
+> saves one Firestore read per video shown. Ko's test: swiped past B's new
+> video in <1 s -> no gold frame on B's profile, no view (the one
+> `flushed: 1` was the uploader's own view - after posting the app opens
+> the new video). **B3:** `window_tile.dart` `WatchedVideos` - `_pending`
+> (ids waiting for /seen-add) is saved on the phone at once
+> (SharedPreferences `seen_pending_<uid>`, `_savePending()` on add /
+> send / trim), sent the moment the app goes to the background (new
+> `_SeenFlushOnPause` WidgetsBindingObserver -> `flushNow()`, registered in
+> `warmUp()`), and re-sent 3 s after the next start if still unsent
+> (`_load`); Delete account removes the key too. An account switch keeps
+> the old account's unsent ids on disk for its next sign-in (/seen-add
+> ignores a repeat, no double count). Ko's test: watched ~5 s, swiped Fly
+> Dev away at once -> /view-flush `flushed: 1` (before the fix: 0 for
+> good)._
+>
 >
 > _Last checked against the code: 27 Sep 2026 (commit `5955a16`) — fixed
 > the nav-bar description, package list and feature list, and added Sky
@@ -4869,12 +4896,14 @@ reproduced on a phone). Order agreed: 2 -> 1 -> 4+3 -> 5 -> 6.
       APK, migration - order in the 14:14 entry) and step 3 (rules).
   B2. ~~Post owner could set counts / userId / swap video~~ - **FIXED
       2 Dec 2026** (rules, both projects, see the 2 Dec 00:18 entry).
-  B3. **Views lost if the app closes within 20 s** - `WatchedVideos.
+  B3. **FIXED on DEV 2 Dec 2026 (15:28 entry).** **Views lost if the
+      app closes within 20 s** - `WatchedVideos.
       _pending` is memory only; the id is already in the saved watched
       list, so `mark()` never sends it again -> the view (S3) and the D1
       `seen` row are lost for good. Fix: keep `_pending` in
       SharedPreferences, push on app pause, resend at start.
-  B4. **3-second rule bypass** - `_recordView()` writes `views/{me}` as
+  B4. **FIXED on DEV 2 Dec 2026 (15:28 entry).** **3-second rule
+      bypass** - `_recordView()` writes `views/{me}` as
       soon as the video item is BUILT (even a 1 s swipe past); later the
       profile tile's `WatchedVideos.check()` finds that doc and calls
       `mark()` -> +1 view, passport stamp and hidden from For You for a
