@@ -41,6 +41,16 @@ Future<Map<String, String>?> _fetchLiveKitConnectionDetails({
         return {'token': token, 'url': url};
       }
     }
+    // 3 Dec 2026 (Live safety L5): the Worker refused the HOST (strikes,
+    // Live turned off, closed account) - {'refused': one sentence to show}.
+    if (response.statusCode == 403 || response.statusCode == 503) {
+      try {
+        final Object? data = jsonDecode(response.body);
+        if (data is Map && data['message'] is String) {
+          return {'refused': data['message'] as String};
+        }
+      } catch (_) {}
+    }
     return null;
   } catch (_) {
     return null;
@@ -148,6 +158,14 @@ class _GoLiveScreenState extends State<GoLiveScreen> {
         _connecting = false;
         _error = 'Could not reach the live server to get an access token.\n'
             'Check your internet connection and try again.';
+      });
+      return;
+    }
+    // 3 Dec 2026 (Live safety L5): not allowed to go live right now.
+    if (details['refused'] != null) {
+      setState(() {
+        _connecting = false;
+        _error = details['refused'];
       });
       return;
     }
@@ -637,7 +655,7 @@ class _LiveViewerScreenState extends State<LiveViewerScreen> {
       participantName: myName,
     );
 
-    if (details == null) {
+    if (details == null || details['token'] == null) {
       setState(() {
         _connecting = false;
         _error = 'Could not join the live stream.';

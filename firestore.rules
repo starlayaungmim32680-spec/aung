@@ -68,6 +68,18 @@ service cloud.firestore {
     // when Ko removes my content on /admin: 2 strikes in 90 days = 7 days,
     // 3+ or child safety = 30 days). Videos and stories can't be created
     // then; watching, liking, commenting and chat still work.
+    // 3 Dec 2026 (Live safety L5): no NEW live stream while posting is
+    // paused by strikes or Live is turned off (liveBanUntil, written only
+    // by the Worker). Ending a live is always allowed.
+    function liveBanned() {
+      let p = /databases/$(database)/documents/moderationStrikes/$(request.auth.uid);
+      return exists(p) && (
+        (get(p).data.get('postBanUntil', null) is timestamp
+          && get(p).data.postBanUntil > request.time)
+        || (get(p).data.get('liveBanUntil', null) is timestamp
+          && get(p).data.liveBanUntil > request.time));
+    }
+
     function postingBanned() {
       let p = /databases/$(database)/documents/moderationStrikes/$(request.auth.uid);
       return exists(p)
@@ -721,7 +733,11 @@ service cloud.firestore {
     match /liveStreams/{hostId} {
       allow read: if signedIn();
       allow create, update: if isMe(hostId)
-        && request.resource.data.hostId == request.auth.uid;
+        && request.resource.data.hostId == request.auth.uid
+        // 3 Dec 2026 (Live safety L5): going live (status 'live') is
+        // refused while banned; ending / other updates are not.
+        && (request.resource.data.get('status', '') != 'live'
+            || !liveBanned());
       allow delete: if isMe(hostId);
 
       match /viewers/{viewerId} {

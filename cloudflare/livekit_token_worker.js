@@ -710,6 +710,15 @@ async function handleTokenRequest(body, env, caller) {
       return new Response('Not allowed for this room', { status: 403 });
     }
     canPublish = host === uid;
+    // 3 Dec 2026 (Live safety L5): the HOST must be allowed to go live -
+    // not while posting is paused by strikes, not while Live is turned off
+    // (liveBanUntil - set by Live reports / the Live AI check, L2-L4), not
+    // on a closed account. Checked here, so a changed app can't skip it.
+    // Fails CLOSED (a live stream we can't check doesn't start).
+    if (canPublish) {
+      const refusal = await liveHostRefusal(env, uid);
+      if (refusal) return jsonResponse(refusal.body, refusal.status);
+    }
   } else {
     const other = pairOtherId(roomName, uid);
     if (!other) {
@@ -6160,6 +6169,62 @@ async function activeStrikeCount(env, accessToken, uid, nowMs) {
     const until = fsTimestampMs(d.fields, 'expiresAt');
     return until !== null && until > nowMs;
   }).length;
+}
+
+// 3 Dec 2026 (Live safety L5): why [uid] may NOT start a live stream now,
+// as {status, body} - or null when it's fine. body = {error, until?,
+// message}; message is the one sentence the app shows.
+//   - users/{uid}.accountClosed            -> 'account_closed'
+//   - moderationStrikes/{uid}.postBanUntil  -> 'live_banned' (strikes)
+//   - moderationStrikes/{uid}.liveBanUntil  -> 'live_banned' (Live only)
+// Any read error -> 503 'live_check_failed' (fail closed).
+async function liveHostRefusal(env, uid) {
+  try {
+    const dbToken = await getGoogleAccessToken(env, DATASTORE_SCOPE);
+    const [user, strikes] = await Promise.all([
+      firestoreGetFields(env, dbToken, `users/${uid}`),
+      firestoreGetFields(env, dbToken, `moderationStrikes/${uid}`),
+    ]);
+    if (user && fsBool(user, 'accountClosed')) {
+      return {
+        status: 403,
+        body: {
+          error: 'account_closed',
+          message: "This account was closed for breaking Fly's Community Guidelines, so it can't go live.",
+        },
+      };
+    }
+    const now = Date.now();
+    const bans = [fsTimestampMs(strikes, 'postBanUntil'),
+      fsTimestampMs(strikes, 'liveBanUntil')]
+      .filter((ms) => ms !== null && ms > now);
+    if (bans.length) {
+      const until = Math.max(...bans);
+      const forever = until >= BAN_FOREVER_MS;
+      const day = new Date(until).toLocaleDateString('en-GB', {
+        day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC',
+      });
+      return {
+        status: 403,
+        body: {
+          error: 'live_banned',
+          until: new Date(until).toISOString(),
+          message: forever
+            ? "Going live is turned off for your account because of Fly's Community Guidelines."
+            : `You can't go live right now because of a Community Guidelines strike. You can go live again after ${day}.`,
+        },
+      };
+    }
+    return null;
+  } catch (err) {
+    return {
+      status: 503,
+      body: {
+        error: 'live_check_failed',
+        message: "Couldn't start your live right now. Check your connection and try again.",
+      },
+    };
+  }
 }
 
 // When posting is turned off for [uid], the end time in ms - else null.

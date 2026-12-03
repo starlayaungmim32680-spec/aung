@@ -97,6 +97,11 @@
 > are on PROD** (prod Worker deployed, `Fly-bn263370225.apk`,
 > `/migrate-emails` run, B1 step 3 + B8 + B11 rules published on BOTH
 > projects) - see the 3 Dec 03:12 entry. Only B9 (coins) is left._
+> _4 Dec 00:05: **Live safety** started (Ko: no nudity / sexual content on
+> Live, before coins become money). **L5 FIXED on DEV** (banned / closed
+> accounts can't go live - Worker + rules + app, `FlyDev-bn263372116.apk`)
+> - see the 4 Dec 00:05 entry and the "Live safety" plan in §6 To-do.
+> Next: Ko's fixes for the Go Live screen, then L-AI, L1, L2-L4._
 > _Latest small update: 1 Oct 2026 — chat photos/voice notes moved from
 > Cloudinary to Bunny Storage; chat streams built once; note on networks
 > that can't reach Firestore; Messenger-style Sent/Delivered/Seen and
@@ -3187,6 +3192,37 @@ OK). Play Console: Terms URL =
 > `Fly-bn263370225`) now fail when they write an email - every prod phone
 > must have this APK or newer._
 >
+> _4 Dec 2026 (00:05) - **Live safety L5 (banned / closed accounts could
+> still go live) FIXED on DEV** (`FlyDev-bn263372116.apk`, 311.0 s; no 5c
+> pair - the new text comes from the Worker; `firestore.rules` published
+> on fly-dev-58b29, Worker deployed on fly-dev-worker). PROD later with
+> the other Live safety steps. **Worker** `handleTokenRequest`: for a
+> `live_<uid>` room where the caller IS the host, new
+> `liveHostRefusal(env, uid)` reads `users/{uid}` + `moderationStrikes/
+> {uid}` -> 403 `{error:'account_closed', message}` if `accountClosed`,
+> 403 `{error:'live_banned', until, message}` if `postBanUntil` OR the
+> NEW field `liveBanUntil` is in the future ("You can't go live right now
+> because of a Community Guidelines strike. You can go live again after
+> 5 Dec 2026." / forever: "Going live is turned off for your account
+> because of Fly's Community Guidelines."), 503 `live_check_failed` on a
+> read error (fails CLOSED). Viewers are not checked. **Rules:** new
+> `liveBanned()` (postBanUntil or liveBanUntil in the future);
+> `liveStreams/{hostId}` create / update with `status == 'live'` refused
+> while banned (ending is always allowed). **App** (`live_screen.dart`):
+> `_fetchLiveKitConnectionDetails` returns `{'refused': message}` on a
+> 403 / 503 with a JSON message; Go Live shows it as the error text; the
+> viewer `_join` also checks `details['token'] == null`. `liveBanUntil`
+> is written by nobody yet - L2-L4 / L-AI will write it (Worker only;
+> moderationStrikes stays Worker-write-only). Ko's test: a
+> `moderationStrikes/{uid}` doc with `liveBanUntil` = 5 Dec 12:00 PM ->
+> the message above; doc deleted -> live works; a 2nd phone can watch
+> it. (First try "didn't work" only because the Console doc was never
+> saved.) Seen in the test, to fix next: while the refusal shows, the red
+> LIVE badge and the flip-camera button still show; and the ban is
+> checked only AFTER the camera / mic permission prompt. Bunny balance 3
+> Dec: $6.86 (December so far $0.68 / 3 GB after heavy testing; recharge
+> below ~$3)._
+>
 >
 > _Last checked against the code: 27 Sep 2026 (commit `5955a16`) — fixed
 > the nav-bar description, package list and feature list, and added Sky
@@ -5123,6 +5159,29 @@ reproduced on a phone). Order agreed: 2 -> 1 -> 4+3 -> 5 -> 6.
       that can't play. Ko wants a clear message with the REASON each time.
       **FIXED on DEV 3 Dec 2026 (01:05 entry).** PROD: rules (postStatus)
       on aung-1756e + prod Worker + PROD APK.
+**Live safety (Ko, 3 Dec 2026: no nudity / sexual content on Live -
+BEFORE coins / gifts become money; Ko can't watch every live alone, so
+AI first). Ko's answers: going live needs an "I am 18 or older"
+confirmation; a live auto-stops after 3 different people report it.
+Order: L5 -> L-AI -> L1 -> L2/L3/L4 -> (L6).**
+  L5. **FIXED on DEV 4 Dec 2026 (00:05 entry).** Banned (postBanUntil /
+      liveBanUntil) or closed accounts can't go live (Worker + rules).
+  L-AI. The host's app sends one small camera frame every ~15 s to the
+      Worker; the Worker checks it with OpenAI omni-moderation (already
+      used for images / video frames, free); sexual / nudity -> end the
+      live (LiveKit room + liveStreams doc), set liveBanUntil, show it on
+      the admin page, appeal like videos. No frame for ~45 s -> end the
+      live (a changed app can't just stop sending). Frames are not kept.
+  L1. First time going live: Live Guidelines + "I am 18 or older" ->
+      I agree. Also: show the ban BEFORE asking for camera / mic, and hide
+      the LIVE badge / flip button while an error shows.
+  L2. Viewer ⚑ Report on a live (Nudity / sexual, Minor in danger,
+      Violence, Harassment, ...).
+  L3. 3 different people report "Nudity / sexual" within ~5 min -> the
+      Worker ends the live + liveBanUntil until Ko reviews.
+  L4. Admin page for live reports: End live / Live ban 1 d, 7 d, forever
+      / Close account / Dismiss.
+  L6. (maybe) Account at least 7 days old to go live.
   B12. **FIXED on DEV 3 Dec 2026 (01:52 entry).** **Can't change who
       can see a video after posting** (Ko, 3 Dec 00:46) - the audience (Everyone / Friends / Only me) is only picked
       in `upload_screen.dart`; the video's ••• menu has only Delete. Add
