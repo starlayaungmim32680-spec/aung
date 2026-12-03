@@ -104,34 +104,6 @@ class _GoLiveScreenState extends State<GoLiveScreen> {
       return;
     }
 
-    // Ask for camera + mic up front. Without these granted, publishing
-    // the local tracks below throws and the stream can't start.
-    try {
-      final statuses = await [
-        Permission.camera,
-        Permission.microphone,
-      ].request();
-
-      final bool cameraOk = statuses[Permission.camera]?.isGranted ?? false;
-      final bool micOk = statuses[Permission.microphone]?.isGranted ?? false;
-
-      if (!cameraOk || !micOk) {
-        setState(() {
-          _connecting = false;
-          _error = 'Camera and microphone permission are required to go '
-              'live.\nPlease enable them in Settings > Apps > fly > '
-              'Permissions.';
-        });
-        return;
-      }
-    } catch (e) {
-      setState(() {
-        _connecting = false;
-        _error = 'Could not request camera/microphone permission:\n$e';
-      });
-      return;
-    }
-
     // Look up my own display name/photo for the live card viewers will see
     // 2 Dec 2026 (B1): never a name made from my email.
     String hostName = 'Fly user';
@@ -166,6 +138,36 @@ class _GoLiveScreenState extends State<GoLiveScreen> {
       setState(() {
         _connecting = false;
         _error = details['refused'];
+      });
+      return;
+    }
+
+    // Ask for camera + mic. Without these granted, publishing the local
+    // tracks below throws and the stream can't start. 4 Dec 2026: asked
+    // AFTER the Worker said I may go live (L5) - a banned account isn't
+    // asked for the camera for nothing.
+    try {
+      final statuses = await [
+        Permission.camera,
+        Permission.microphone,
+      ].request();
+
+      final bool cameraOk = statuses[Permission.camera]?.isGranted ?? false;
+      final bool micOk = statuses[Permission.microphone]?.isGranted ?? false;
+
+      if (!cameraOk || !micOk) {
+        setState(() {
+          _connecting = false;
+          _error = 'Camera and microphone permission are required to go '
+              'live.\nPlease enable them in Settings > Apps > fly > '
+              'Permissions.';
+        });
+        return;
+      }
+    } catch (e) {
+      setState(() {
+        _connecting = false;
+        _error = 'Could not request camera/microphone permission:\n$e';
       });
       return;
     }
@@ -404,23 +406,26 @@ class _GoLiveScreenState extends State<GoLiveScreen> {
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 10, vertical: 5),
-                      decoration: BoxDecoration(
-                        color: Colors.red,
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: const Text(
-                        'LIVE',
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 13,
-                          fontWeight: FontWeight.bold,
-                          letterSpacing: 0.5,
+                    // 4 Dec 2026: no LIVE badge while connecting or when
+                    // going live was refused / failed.
+                    if (!_connecting && _error == null)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 5),
+                        decoration: BoxDecoration(
+                          color: Colors.red,
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: const Text(
+                          'LIVE',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 13,
+                            fontWeight: FontWeight.bold,
+                            letterSpacing: 0.5,
+                          ),
                         ),
                       ),
-                    ),
                     const SizedBox(width: 8),
                     if (!_connecting && _error == null)
                       Container(
@@ -453,7 +458,7 @@ class _GoLiveScreenState extends State<GoLiveScreen> {
                         ),
                       ),
                     const Spacer(),
-                    if (!_connecting) ...[
+                    if (!_connecting && _error == null) ...[
                       GestureDetector(
                         onTap: _flipCamera,
                         child: Container(
@@ -486,7 +491,9 @@ class _GoLiveScreenState extends State<GoLiveScreen> {
             ),
             if (!_connecting && _error == null)
               Positioned(
-                top: 90,
+                // 4 Dec 2026: below the top bar AND the coin badge (which
+                // moved down so it no longer covers the X button).
+                top: MediaQuery.of(context).padding.top + 104,
                 left: 12,
                 right: 12,
                 child: _ReactionPulseBar(hostId: _uid),
@@ -1078,6 +1085,10 @@ class _LiveInteractionLayerState extends State<LiveInteractionLayer> {
   bool _firstReactionSnapshot = true;
   int _nextReactionId = 0;
 
+  // 4 Dec 2026: my name + photo for my live comments, read once.
+  String? _myName;
+  String _myPhoto = '';
+
   final List<LiveFlyingGift> _flyingGifts = [];
   StreamSubscription<QuerySnapshot>? _giftSub;
   bool _firstGiftSnapshot = true;
@@ -1239,19 +1250,25 @@ class _LiveInteractionLayerState extends State<LiveInteractionLayer> {
 
     final user = FirebaseAuth.instance.currentUser;
     // 2 Dec 2026 (B1): never a name made from my email.
-    String name = 'Fly user';
-    try {
-      final profile = await FirebaseFirestore.instance
-          .collection('users')
-          .doc(user?.uid)
-          .get();
-      final data = profile.data();
-      name = (data?['displayName'] as String?)?.trim().isNotEmpty == true
-          ? data!['displayName']
-          : name;
-    } catch (_) {
-      // Keep fallback name
+    // 4 Dec 2026: + my photo (shown next to my comment), read once.
+    if (_myName == null) {
+      String name = 'Fly user';
+      try {
+        final profile = await FirebaseFirestore.instance
+            .collection('users')
+            .doc(user?.uid)
+            .get();
+        final data = profile.data();
+        name = (data?['displayName'] as String?)?.trim().isNotEmpty == true
+            ? data!['displayName']
+            : name;
+        _myPhoto = (data?['photoUrl'] as String?) ?? '';
+      } catch (_) {
+        // Keep fallback name
+      }
+      _myName = name;
     }
+    final String name = _myName!;
 
     try {
       await FirebaseFirestore.instance
@@ -1261,6 +1278,7 @@ class _LiveInteractionLayerState extends State<LiveInteractionLayer> {
           .add({
         'userId': user?.uid ?? '',
         'userName': name,
+        'userPhoto': _myPhoto,
         'text': text,
         'createdAt': FieldValue.serverTimestamp(),
       });
@@ -1291,6 +1309,8 @@ class _LiveInteractionLayerState extends State<LiveInteractionLayer> {
 
   @override
   Widget build(BuildContext context) {
+    // 4 Dec 2026: comments fly up through the lower ~third of the screen.
+    final double commentHeight = MediaQuery.of(context).size.height * 0.34;
     return Stack(
       children: [
         ..._flyingReactions.map((r) {
@@ -1310,7 +1330,7 @@ class _LiveInteractionLayerState extends State<LiveInteractionLayer> {
         Positioned(
           left: 12,
           right: 12,
-          bottom: 300,
+          bottom: commentHeight + 90,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1326,8 +1346,11 @@ class _LiveInteractionLayerState extends State<LiveInteractionLayer> {
             }).toList(),
           ),
         ),
+        // 4 Dec 2026: was top 8 - it lay right ON the host's / viewer's X
+        // button, so tapping X opened Top supporters and the live couldn't
+        // be closed. Now just below the top bar.
         Positioned(
-          top: 8,
+          top: 60,
           right: 12,
           child: SafeArea(
             bottom: false,
@@ -1349,65 +1372,9 @@ class _LiveInteractionLayerState extends State<LiveInteractionLayer> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  SizedBox(
-                    height: 150,
-                    child: StreamBuilder<QuerySnapshot>(
-                      stream: FirebaseFirestore.instance
-                          .collection('liveStreams')
-                          .doc(widget.hostId)
-                          .collection('comments')
-                          .orderBy('createdAt', descending: true)
-                          .limit(30)
-                          .snapshots(),
-                      builder: (context, snap) {
-                        final docs = snap.data?.docs ?? [];
-                        if (docs.isEmpty) return const SizedBox.shrink();
-                        return ListView.builder(
-                          reverse: true,
-                          padding: EdgeInsets.zero,
-                          itemCount: docs.length,
-                          itemBuilder: (context, index) {
-                            final data =
-                                docs[index].data() as Map<String, dynamic>;
-                            return Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 2),
-                              child: Align(
-                                alignment: Alignment.centerLeft,
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 10, vertical: 6),
-                                  decoration: BoxDecoration(
-                                    color: Colors.black.withOpacity(0.4),
-                                    borderRadius: BorderRadius.circular(14),
-                                  ),
-                                  child: RichText(
-                                    text: TextSpan(
-                                      children: [
-                                        TextSpan(
-                                          text:
-                                              '${data['userName'] ?? 'Someone'}  ',
-                                          style: const TextStyle(
-                                            color: Colors.white70,
-                                            fontSize: 13,
-                                            fontWeight: FontWeight.bold,
-                                          ),
-                                        ),
-                                        TextSpan(
-                                          text: data['text'] ?? '',
-                                          style: const TextStyle(
-                                              color: Colors.white,
-                                              fontSize: 13),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            );
-                          },
-                        );
-                      },
-                    ),
+                  _LiveCommentStream(
+                    hostId: widget.hostId,
+                    height: commentHeight,
                   ),
                   const SizedBox(height: 6),
                   Container(
@@ -1546,6 +1513,311 @@ class _LiveInteractionLayerState extends State<LiveInteractionLayer> {
           ),
         ),
       ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------
+// 4 Dec 2026: "take-off" live comments
+// ---------------------------------------------------------------------
+// Each new comment boards at the bottom (photo + name + text), climbs as
+// newer ones arrive, fades out towards the middle of the screen, and
+// after ~9 s takes off up and to the right like a plane - so the video
+// stays clear and the chat never turns into a wall of text. The host's
+// own comments get a purple bubble and a HOST tag.
+class _LiveComment {
+  final String id;
+  final String userId;
+  final String name;
+  final String photo;
+  final String text;
+
+  const _LiveComment({
+    required this.id,
+    required this.userId,
+    required this.name,
+    required this.photo,
+    required this.text,
+  });
+}
+
+class _LiveCommentStream extends StatefulWidget {
+  final String hostId;
+  final double height;
+
+  const _LiveCommentStream({required this.hostId, required this.height});
+
+  @override
+  State<_LiveCommentStream> createState() => _LiveCommentStreamState();
+}
+
+class _LiveCommentStreamState extends State<_LiveCommentStream> {
+  static const int _maxOnScreen = 10;
+  final List<_LiveComment> _items = [];
+  final Set<String> _seen = {};
+  StreamSubscription<QuerySnapshot>? _sub;
+  bool _first = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _sub = FirebaseFirestore.instance
+        .collection('liveStreams')
+        .doc(widget.hostId)
+        .collection('comments')
+        .orderBy('createdAt', descending: true)
+        .limit(8)
+        .snapshots()
+        .listen(_onSnapshot, onError: (_) {});
+  }
+
+  void _onSnapshot(QuerySnapshot snap) {
+    if (_first) {
+      _first = false;
+      // Just joined: show the last few so the chat isn't empty, oldest first.
+      for (final doc in snap.docs.take(4).toList().reversed) {
+        _add(doc);
+      }
+      return;
+    }
+    for (final change in snap.docChanges) {
+      if (change.type == DocumentChangeType.added) _add(change.doc);
+    }
+  }
+
+  void _add(DocumentSnapshot doc) {
+    if (!mounted || _seen.contains(doc.id)) return;
+    _seen.add(doc.id);
+    final Map<String, dynamic> d =
+        (doc.data() as Map<String, dynamic>?) ?? const {};
+    final String text = (d['text'] as String?)?.trim() ?? '';
+    if (text.isEmpty) return;
+    final String name = (d['userName'] as String?)?.trim() ?? '';
+    setState(() {
+      _items.add(_LiveComment(
+        id: doc.id,
+        userId: (d['userId'] as String?) ?? '',
+        name: name.isEmpty ? 'Fly user' : name,
+        photo: (d['userPhoto'] as String?) ?? '',
+        text: text,
+      ));
+      if (_items.length > _maxOnScreen) _items.removeAt(0);
+    });
+  }
+
+  void _remove(String id) {
+    if (mounted) setState(() => _items.removeWhere((c) => c.id == id));
+  }
+
+  @override
+  void dispose() {
+    _sub?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: widget.height,
+      // Fades the climbing comments out towards the top of the area.
+      child: ShaderMask(
+        shaderCallback: (Rect r) => const LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Colors.transparent, Colors.white, Colors.white],
+          stops: [0.0, 0.45, 1.0],
+        ).createShader(r),
+        blendMode: BlendMode.dstIn,
+        child: ClipRect(
+          child: OverflowBox(
+            alignment: Alignment.bottomLeft,
+            minHeight: 0,
+            maxHeight: double.infinity,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (final c in _items)
+                  _TakeOffCommentBubble(
+                    key: ValueKey(c.id),
+                    comment: c,
+                    isHost: c.userId == widget.hostId,
+                    onDone: () => _remove(c.id),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _TakeOffCommentBubble extends StatefulWidget {
+  final _LiveComment comment;
+  final bool isHost;
+  final VoidCallback onDone;
+
+  const _TakeOffCommentBubble({
+    super.key,
+    required this.comment,
+    required this.isHost,
+    required this.onDone,
+  });
+
+  @override
+  State<_TakeOffCommentBubble> createState() => _TakeOffCommentBubbleState();
+}
+
+class _TakeOffCommentBubbleState extends State<_TakeOffCommentBubble>
+    with SingleTickerProviderStateMixin {
+  // Whole life of one comment on screen.
+  late final AnimationController _c = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 9000),
+  );
+  // Boarding (0 - 0.45 s): slides up a little and fades in.
+  late final Animation<double> _inT = CurvedAnimation(
+    parent: _c,
+    curve: const Interval(0.0, 0.05, curve: Curves.easeOutBack),
+  );
+  // Take-off (last ~1.1 s): up and to the right, tilting, fading out.
+  late final Animation<double> _outT = CurvedAnimation(
+    parent: _c,
+    curve: const Interval(0.88, 1.0, curve: Curves.easeInCubic),
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    _c.forward().whenComplete(() {
+      if (mounted) widget.onDone();
+    });
+  }
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final _LiveComment c = widget.comment;
+    final Widget bubble = Padding(
+      padding: const EdgeInsets.symmetric(vertical: 3),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          CircleAvatar(
+            radius: 14,
+            backgroundColor: const Color(0xFF2A2A3A),
+            backgroundImage: c.photo.isNotEmpty ? NetworkImage(c.photo) : null,
+            child: c.photo.isEmpty
+                ? Text(c.name.characters.first.toUpperCase(),
+                    style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold))
+                : null,
+          ),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Container(
+              constraints: const BoxConstraints(maxWidth: 250),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: widget.isHost
+                    ? const Color(0xFF9C4DFF).withValues(alpha: 0.45)
+                    : Colors.black.withValues(alpha: 0.38),
+                borderRadius: const BorderRadius.only(
+                  topLeft: Radius.circular(4),
+                  topRight: Radius.circular(16),
+                  bottomLeft: Radius.circular(16),
+                  bottomRight: Radius.circular(16),
+                ),
+                border: Border.all(
+                  color: widget.isHost
+                      ? const Color(0xFFFF4B6E).withValues(alpha: 0.6)
+                      : Colors.white.withValues(alpha: 0.10),
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Flexible(
+                        child: Text(
+                          c.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Color(0xFFB8C7FF),
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                      if (widget.isHost) ...[
+                        const SizedBox(width: 5),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 5, vertical: 1),
+                          decoration: BoxDecoration(
+                            gradient: const LinearGradient(colors: [
+                              Color(0xFFFF4B6E),
+                              Color(0xFF9C4DFF),
+                            ]),
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: const Text('HOST',
+                              style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 9,
+                                  fontWeight: FontWeight.w800,
+                                  letterSpacing: 0.5)),
+                        ),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    c.text,
+                    style: const TextStyle(
+                        color: Colors.white, fontSize: 13.5, height: 1.25),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    return AnimatedBuilder(
+      animation: _c,
+      child: bubble,
+      builder: (context, child) {
+        final double inV = _inT.value;
+        final double outV = _outT.value;
+        final double opacity =
+            (inV.clamp(0.0, 1.0) * (1.0 - outV)).clamp(0.0, 1.0);
+        return Opacity(
+          opacity: opacity,
+          child: Transform.translate(
+            offset: Offset(outV * 60, (1 - inV) * 18 - outV * 70),
+            child: Transform.rotate(
+              angle: -0.08 * outV,
+              alignment: Alignment.bottomLeft,
+              child: child,
+            ),
+          ),
+        );
+      },
     );
   }
 }

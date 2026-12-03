@@ -101,7 +101,10 @@
 > Live, before coins become money). **L5 FIXED on DEV** (banned / closed
 > accounts can't go live - Worker + rules + app, `FlyDev-bn263372116.apk`)
 > - see the 4 Dec 00:05 entry and the "Live safety" plan in §6 To-do.
-> Next: Ko's fixes for the Go Live screen, then L-AI, L1, L2-L4._
+> 4 Dec 00:58: **Live screen fixes FIXED on DEV** (X button covered by
+> the coin badge -> couldn't leave a live; new "take-off" comments with
+> photo + name; ban checked before the camera prompt) - see the 4 Dec
+> 00:58 entry. Next: L-AI, then L1, L2-L4._
 > _Latest small update: 1 Oct 2026 — chat photos/voice notes moved from
 > Cloudinary to Bunny Storage; chat streams built once; note on networks
 > that can't reach Firestore; Messenger-style Sent/Delivered/Seen and
@@ -3222,6 +3225,31 @@ OK). Play Console: Terms URL =
 > checked only AFTER the camera / mic permission prompt. Bunny balance 3
 > Dec: $6.86 (December so far $0.68 / 3 GB after heavy testing; recharge
 > below ~$3)._
+>
+> _4 Dec 2026 (00:58) - **Live screen fixes FIXED on DEV** (app only,
+> `live_screen.dart`; `FlyDev-bn263380035.apk`, 208.7 s; no 5c pair - no
+> new unique text, checked by eye: photos next to comments). (1) **Couldn't
+> leave a live** (Ko): `LiveInteractionLayer`'s `CoinBalanceBadge` sat at
+> top 8 / right 12 - exactly ON the host's and the viewer's X button, so
+> X opened Top supporters. Moved to top 60 (under the top bar); the host's
+> `_ReactionPulseBar` moved to padding.top + 104; gift banners now sit
+> above the comment area (bottom = commentHeight + 90). (2) **"Take-off"
+> comments** (Ko: photo + name, comments rise and vanish half-way, unlike
+> other apps): new `_LiveCommentStream` (listens to the last 8 comments;
+> on join shows the last 4; max 10 on screen; area = 34 % of the screen
+> height with a ShaderMask that fades the top ~45 %) + `_TakeOffCommentBubble`
+> (avatar 28 px - photo or first letter, name, text; host = purple bubble +
+> HOST tag; boards in 0.45 s, lives 9 s, then "takes off" up-right with a
+> small tilt and fades). `_sendComment` now also writes `userPhoto` and
+> reads my name / photo only once. Replaces the old 150 px ListView.
+> (3) From the L5 test: ban checked BEFORE the camera / mic prompt (token
+> first, then permissions); LIVE badge and flip button hidden while an
+> error / ban message shows. Ko's test on 2 phones: X ends / leaves the
+> live, comments with photo + name rise and take off, host HOST bubble,
+> gifts / hearts fine - OK. Unique Live ideas offered, not built (Ko to
+> pick later): Boarding announcement ("✈️ <name> boarded"), live sky
+> background, Live passport stamp after 5 min, "✈️ 23 passengers" +
+> altitude bar, Captain's (host's) pinned message._
 >
 >
 > _Last checked against the code: 27 Sep 2026 (commit `5955a16`) — fixed
