@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -82,6 +84,16 @@ class _GoLiveScreenState extends State<GoLiveScreen> {
   bool _isFrontCamera = true;
   String? _error;
   bool _ending = false;
+
+  // 4 Dec 2026 (Live safety L-AI): one small camera frame every 15 s goes
+  // to the Worker's AI check (POST /live-frame). The Worker answers ok /
+  // warning (fix it now) / ended (2nd nudity frame within 60 s - the live
+  // is over and going live is off for 24 h). Frames are not stored.
+  static const Duration _frameEvery = Duration(seconds: 15);
+  Timer? _frameTimer;
+  bool _frameBusy = false;
+  String? _safetyWarning;
+  Timer? _warningTimer;
 
   String get _uid => FirebaseAuth.instance.currentUser?.uid ?? '';
   String get _roomName => 'live_$_uid';
@@ -177,6 +189,17 @@ class _GoLiveScreenState extends State<GoLiveScreen> {
       final listener = room.createListener();
       listener.on<ParticipantConnectedEvent>((event) => setState(() {}));
       listener.on<ParticipantDisconnectedEvent>((event) => setState(() {}));
+      // 4 Dec 2026 (L-AI): the Worker can close the room (AI check, or no
+      // frames for 3 min). If I didn't end it myself, say so.
+      listener.on<RoomDisconnectedEvent>((event) {
+        if (_ending || !mounted) return;
+        _stopFrameChecks();
+        setState(() {
+          _error ??= 'Your live has ended.';
+          _room = null;
+          _localVideoTrack = null;
+        });
+      });
 
       await room.connect(details['url']!, details['token']!);
       await room.localParticipant?.setCameraEnabled(true);
@@ -204,6 +227,7 @@ class _GoLiveScreenState extends State<GoLiveScreen> {
         _localVideoTrack = localPub?.track as LocalVideoTrack?;
         _connecting = false;
       });
+      _startFrameChecks();
     } catch (e) {
       // Show the real error - a generic message hides whether this was a
       // permission problem, a Firestore rules problem, or a LiveKit one.
@@ -212,6 +236,94 @@ class _GoLiveScreenState extends State<GoLiveScreen> {
         _error = 'Could not start the live stream:\n$e';
       });
     }
+  }
+
+  void _startFrameChecks() {
+    _frameTimer?.cancel();
+    // First check soon after going live, then every 15 s.
+    Timer(const Duration(seconds: 3), _checkFrame);
+    _frameTimer = Timer.periodic(_frameEvery, (_) => _checkFrame());
+  }
+
+  void _stopFrameChecks() {
+    _frameTimer?.cancel();
+    _frameTimer = null;
+  }
+
+  Future<void> _checkFrame() async {
+    final LocalVideoTrack? track = _localVideoTrack;
+    if (_frameBusy || _ending || _room == null || track == null || !mounted) {
+      return;
+    }
+    _frameBusy = true;
+    try {
+      // Grab the current camera picture and shrink it (~288 px wide PNG,
+      // ~100 KB) - enough for the AI, light on mobile data.
+      final raw = await track.mediaStreamTrack.captureFrame();
+      final ui.Codec codec = await ui.instantiateImageCodec(
+        raw.asUint8List(),
+        targetWidth: 288,
+      );
+      final ui.FrameInfo frame = await codec.getNextFrame();
+      final ByteData? png =
+          await frame.image.toByteData(format: ui.ImageByteFormat.png);
+      frame.image.dispose();
+      codec.dispose();
+      if (png == null) return;
+
+      final http.Response res = await http
+          .post(
+            Uri.parse('$kTokenServerUrl/live-frame'),
+            headers: {
+              ...await workerAuthHeaders(),
+              'Content-Type': 'application/json',
+            },
+            body: jsonEncode({'image': base64Encode(png.buffer.asUint8List())}),
+          )
+          .timeout(const Duration(seconds: 25));
+      if (!mounted || res.statusCode != 200) return;
+      final Object? data = jsonDecode(res.body);
+      if (data is! Map) return;
+      final String message = (data['message'] as String?) ?? '';
+      if (data['ended'] == true) {
+        await _endedBySafety(message);
+      } else if (data['warning'] == true) {
+        _showSafetyWarning(message);
+      }
+    } catch (_) {
+      // One missed frame is fine - the next one comes in 15 s.
+    } finally {
+      _frameBusy = false;
+    }
+  }
+
+  void _showSafetyWarning(String message) {
+    if (!mounted) return;
+    HapticFeedback.heavyImpact();
+    _warningTimer?.cancel();
+    setState(() => _safetyWarning = message);
+    _warningTimer = Timer(const Duration(seconds: 12), () {
+      if (mounted) setState(() => _safetyWarning = null);
+    });
+  }
+
+  // The Worker already ended the live (doc + room) - just show why.
+  Future<void> _endedBySafety(String message) async {
+    _stopFrameChecks();
+    _warningTimer?.cancel();
+    _ending = true;
+    try {
+      await _room?.disconnect();
+    } catch (_) {}
+    if (!mounted) return;
+    setState(() {
+      _safetyWarning = null;
+      _room = null;
+      _localVideoTrack = null;
+      _error = message.isNotEmpty
+          ? message
+          : 'Your live was ended because it broke the Live Guidelines.';
+    });
   }
 
   Future<void> _flipCamera() async {
@@ -229,6 +341,7 @@ class _GoLiveScreenState extends State<GoLiveScreen> {
 
   Future<void> _endLive() async {
     if (_ending) return;
+    _stopFrameChecks();
     setState(() => _ending = true);
 
     // "Timeline Highlights": before marking the stream ended, scan its
@@ -325,6 +438,16 @@ class _GoLiveScreenState extends State<GoLiveScreen> {
   }
 
   Future<bool> _confirmEnd() async {
+    // 4 Dec 2026: nothing live any more (refused / failed / ended by the
+    // safety check) - just leave, no "End live stream?" question.
+    if (_room == null || _error != null) {
+      if (_ending) {
+        if (mounted) Navigator.pop(context);
+      } else {
+        await _endLive();
+      }
+      return false;
+    }
     final bool? confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -353,6 +476,8 @@ class _GoLiveScreenState extends State<GoLiveScreen> {
 
   @override
   void dispose() {
+    _stopFrameChecks();
+    _warningTimer?.cancel();
     WakelockPlus.disable();
     _listener?.dispose();
     _room?.disconnect();
@@ -497,6 +622,38 @@ class _GoLiveScreenState extends State<GoLiveScreen> {
                 left: 12,
                 right: 12,
                 child: _ReactionPulseBar(hostId: _uid),
+              ),
+            // 4 Dec 2026 (L-AI): "fix it now" warning from the AI check.
+            if (_safetyWarning != null && _error == null)
+              Positioned(
+                top: MediaQuery.of(context).padding.top + 160,
+                left: 16,
+                right: 16,
+                child: Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFD32F2F).withValues(alpha: 0.92),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Icon(Icons.warning_amber_rounded,
+                          color: Colors.white, size: 26),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          _safetyWarning!,
+                          style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 14,
+                              height: 1.3,
+                              fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ),
             if (!_connecting && _error == null)
               LiveInteractionLayer(hostId: _uid),

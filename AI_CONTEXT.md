@@ -104,7 +104,10 @@
 > 4 Dec 00:58: **Live screen fixes FIXED on DEV** (X button covered by
 > the coin badge -> couldn't leave a live; new "take-off" comments with
 > photo + name; ban checked before the camera prompt) - see the 4 Dec
-> 00:58 entry. Next: L-AI, then L1, L2-L4._
+> 00:58 entry. 4 Dec 17:40: **L-AI FIXED on DEV** (the host's camera is
+> checked by AI every 15 s; nudity twice -> live ends + 24 h Live pause) -
+> see the 4 Dec 17:40 entry. Next: L1 (Guidelines + 18+), L2-L4
+> (reports + admin page), then all Live safety to PROD._
 > _Latest small update: 1 Oct 2026 — chat photos/voice notes moved from
 > Cloudinary to Bunny Storage; chat streams built once; note on networks
 > that can't reach Firestore; Messenger-style Sent/Delivered/Seen and
@@ -3251,6 +3254,51 @@ OK). Play Console: Terms URL =
 > background, Live passport stamp after 5 min, "✈️ 23 passengers" +
 > altitude bar, Captain's (host's) pinned message._
 >
+> _4 Dec 2026 (17:40) - **Live safety L-AI FIXED on DEV** (Worker deployed
+> on fly-dev-worker; `FlyDev-bn263381334.apk`, 357.8 s; 5c `Your live was
+> ended because it broke the Live Guidelines.` True / `Could not send the
+> report. Please try again.` False). No rules change. PROD with the other
+> Live safety steps (deploy the prod Worker only together with / after the
+> PROD APK - see below). **App** (`live_screen.dart`, host): after going
+> live, `_startFrameChecks` (first after 3 s, then every 15 s):
+> `_checkFrame` = `_localVideoTrack.mediaStreamTrack.captureFrame()` ->
+> `ui.instantiateImageCodec(targetWidth: 288)` -> PNG -> base64 ->
+> POST `/live-frame` (workerAuthHeaders, 25 s timeout). Answer
+> `{warning, message}` -> red banner (12 s) + haptic; `{ended, message}`
+> -> `_endedBySafety` (disconnect, show the message). New
+> `RoomDisconnectedEvent` listener: if the Worker closed the room and I
+> didn't end it -> "Your live has ended.". `_confirmEnd` just leaves when
+> nothing is live any more. **Worker:** `handleLiveFrame` (D1
+> `live_frames(uid, last_at, flag_at)`, created in ensureSearchSchema)
+> runs `modImageVerdict` (OpenAI omni-moderation, free); `nudity` once ->
+> warning (flag_at = now); again within 60 s -> `liveEndForSafety`:
+> commit `liveStreams/{uid}` {status 'ended', endedBy 'ai', endedReason}
+> + `moderationStrikes/{uid}` {liveBanUntil = now + 24 h, liveBanReason
+> 'nudity'} + `liveFlags/{uid}_{ms}` {hostId, reason, source 'ai',
+> createdAt, state 'open'} (Worker-only collection, for L4), then
+> `liveKitDeleteRoom` (Twirp RoomService/DeleteRoom with a roomCreate
+> token - `createLiveKitToken` got a `roomCreate` option) -> viewers see
+> "This live stream has ended". violence / self-harm only logged; no AI
+> answer -> nothing (fail open per frame). Frames are never stored. Cron
+> (5 min) `endSilentLives`: a `status == 'live'` stream older than 3 min
+> with no frame for 3 min -> ended (endedBy 'system', reason
+> 'no_safety_check', no ban) + room deleted - stops a changed app that
+> sends no frames, and cleans up crashed lives. **L5 message** for a
+> Live-only AI pause (liveBanUntil + liveBanReason 'nudity'): "Going live
+> is paused until <day> because Fly's AI found nudity or sexual content in
+> your last live." (no "strike" wording). TEST hook kept in code: Worker
+> variable `LIVE_AI_TEST_UID` = a uid -> every frame of that account
+> counts as nudity (DEV only; Ko added it for the test and DELETED it
+> after). Ko's tests: warning after ~3 s, live ended ~15 s later on the
+> host, the viewer phone showed "This live stream has ended", Go Live ->
+> the new pause message; `liveFlags` + `liveBanUntil` / `liveBanReason`
+> written; after cleanup (variable deleted, test docs deleted) a normal
+> 1-minute live had NO warning (no false positive on a face / room). Also
+> deleted the leftover L5 test doc (`moderationStrikes/0tws2…`).
+> **PROD order for Live safety:** PROD APK first (it sends frames), THEN
+> the prod Worker - an old app sends no frames and the cron would end its
+> lives after 3 min._
+>
 >
 > _Last checked against the code: 27 Sep 2026 (commit `5955a16`) — fixed
 > the nav-bar description, package list and feature list, and added Sky
@@ -5194,7 +5242,7 @@ confirmation; a live auto-stops after 3 different people report it.
 Order: L5 -> L-AI -> L1 -> L2/L3/L4 -> (L6).**
   L5. **FIXED on DEV 4 Dec 2026 (00:05 entry).** Banned (postBanUntil /
       liveBanUntil) or closed accounts can't go live (Worker + rules).
-  L-AI. The host's app sends one small camera frame every ~15 s to the
+  L-AI. **FIXED on DEV 4 Dec 2026 (17:40 entry).** The host's app sends one small camera frame every ~15 s to the
       Worker; the Worker checks it with OpenAI omni-moderation (already
       used for images / video frames, free); sexual / nudity -> end the
       live (LiveKit room + liveStreams doc), set liveBanUntil, show it on

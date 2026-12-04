@@ -275,6 +275,9 @@ export default {
     // runs out of CPU the views are already done.
     ctx.waitUntil((async () => {
       if (env.SEARCH_DB) await flushViewCounts(env);
+      // 4 Dec 2026 (Live safety L-AI): end lives that stopped sending
+      // camera frames for the AI check (or were never ended - a crash).
+      if (env.SEARCH_DB) await endSilentLives(env);
       if (env.FEED_KV) await feedRebuildSoon(env);
     })());
   },
@@ -535,6 +538,10 @@ export default {
     }
     if (path === '/create-video') {
       return handleCreateVideo(body, env);
+    }
+    // 4 Dec 2026 (Live safety L-AI): the host's camera frame, every ~15 s.
+    if (path === '/live-frame') {
+      return handleLiveFrame(body, env, caller);
     }
     return handleTokenRequest(body, env, caller);
   },
@@ -2641,6 +2648,11 @@ async function ensureSearchSchema(env) {
        WITHOUT ROWID`,
     `CREATE INDEX IF NOT EXISTS video_uploads_uid_at
        ON video_uploads(uid, at)`,
+    // 4 Dec 2026 (Live safety L-AI): per live host, when the last camera
+    // frame arrived (last_at) and when the AI last flagged one (flag_at).
+    `CREATE TABLE IF NOT EXISTS live_frames (
+       uid TEXT PRIMARY KEY, last_at INTEGER NOT NULL,
+       flag_at INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID`,
   ];
   await env.SEARCH_DB.batch(statements.map((sql) => env.SEARCH_DB.prepare(sql)));
   searchSchemaReady = true;
@@ -6227,6 +6239,163 @@ async function liveHostRefusal(env, uid) {
   }
 }
 
+// ---- Live safety L-AI (4 Dec 2026) ----
+// While live, the HOST's app sends one small camera frame (PNG, ~288 px
+// wide) every ~15 s to POST /live-frame. The Worker checks it with the
+// same OpenAI image check as photos / videos (modImageVerdict - free) and
+// remembers the time in D1 live_frames (frames themselves are NOT kept):
+//   - nudity / sexual once        -> {warning, message}: the host sees a
+//     red warning and has ~60 s to fix it (one odd frame doesn't end it);
+//   - nudity again within 60 s    -> the live ENDS: liveStreams doc ended,
+//     LiveKit room deleted (viewers drop out), moderationStrikes/{uid}
+//     .liveBanUntil = now + 24 h (L5 refuses a new live), and a
+//     liveFlags/{uid}_{ms} doc for Ko (Worker-only collection);
+//   - violence / self-harm        -> only logged (no auto-end);
+//   - no AI answer (OpenAI busy)  -> nothing happens (fail open per frame).
+// A changed app could stop sending frames - so the 5-min cron ends any
+// live with no frame for LIVE_SILENT_MS (endSilentLives). That also
+// cleans up lives left "live" by a crash.
+const LIVE_FRAME_MAX_B64 = 700 * 1024;
+const LIVE_FLAG_WINDOW_MS = 60 * 1000;
+const LIVE_AI_BAN_MS = 24 * 60 * 60 * 1000;
+const LIVE_SILENT_MS = 3 * 60 * 1000;
+const LIVE_WARNING_MESSAGE =
+  "Fly's AI noticed something that may break the Live Guidelines (nudity or sexual content). Please fix it now - if it's seen again, your live will end.";
+const LIVE_ENDED_MESSAGE =
+  "Your live was ended because Fly's AI detected nudity or sexual content, which isn't allowed on Fly Live. You can go live again in 24 hours.";
+
+async function handleLiveFrame(body, env, caller) {
+  const uid = caller && caller.uid;
+  if (!isSafeUid(uid)) return new Response('Not allowed', { status: 403 });
+  const b64 = String(body.image || '');
+  if (!b64 || b64.length > LIVE_FRAME_MAX_B64 || !modImageMime(b64)) {
+    return jsonResponse({ error: 'bad_image' }, 400);
+  }
+  const now = Date.now();
+  let lastFlag = 0;
+  if (env.SEARCH_DB) {
+    try {
+      await ensureSearchSchema(env);
+      const row = await env.SEARCH_DB.prepare(
+        `INSERT INTO live_frames (uid, last_at, flag_at) VALUES (?1, ?2, 0)
+         ON CONFLICT(uid) DO UPDATE SET last_at = ?2
+         RETURNING flag_at`).bind(uid, now).first();
+      lastFlag = Number(row?.flag_at || 0);
+    } catch (err) {
+      console.log('live-frame: D1 failed', err.message);
+    }
+  }
+  if (!env.OPENAI_API_KEY) return jsonResponse({ ok: true, checked: false });
+
+  let verdict = await modImageVerdict(b64, env);
+  // TEST ONLY (DEV): Worker variable LIVE_AI_TEST_UID = a test account's
+  // uid -> every frame of THAT account counts as nudity, to see the
+  // warning + the auto-end without real nudity. Delete the variable after.
+  if (env.LIVE_AI_TEST_UID && env.LIVE_AI_TEST_UID === uid) verdict = 'nudity';
+  if (verdict === undefined) return jsonResponse({ ok: true, checked: false });
+  if (verdict !== 'nudity') {
+    if (verdict) console.log('live-frame:', verdict, uid);
+    return jsonResponse({ ok: true, checked: true });
+  }
+
+  const setFlag = async (ms) => {
+    if (!env.SEARCH_DB) return;
+    try {
+      await env.SEARCH_DB.prepare(
+        'UPDATE live_frames SET flag_at = ?2 WHERE uid = ?1').bind(uid, ms).run();
+    } catch (_) {}
+  };
+  if (lastFlag && now - lastFlag <= LIVE_FLAG_WINDOW_MS) {
+    try {
+      await liveEndForSafety(env, uid, 'nudity', 'ai');
+    } catch (err) {
+      console.log('live-frame: end failed', err.message);
+    }
+    await setFlag(0);
+    return jsonResponse({ ended: true, reason: 'nudity', message: LIVE_ENDED_MESSAGE });
+  }
+  await setFlag(now);
+  return jsonResponse({ warning: true, reason: 'nudity', message: LIVE_WARNING_MESSAGE });
+}
+
+// Ends [uid]'s live for a safety reason, turns going live off for 24 h,
+// and leaves a liveFlags doc for Ko to review.
+async function liveEndForSafety(env, uid, reason, source) {
+  const now = new Date();
+  const dbToken = await getGoogleAccessToken(env, DATASTORE_SCOPE);
+  await firestoreCommit(env, dbToken, [
+    fsUpdateWrite(env, `liveStreams/${uid}`, {
+      status: 'ended', endedAt: now, endedBy: source, endedReason: reason,
+    }),
+    fsUpdateWrite(env, `moderationStrikes/${uid}`, {
+      liveBanUntil: new Date(now.getTime() + LIVE_AI_BAN_MS),
+      liveBanReason: reason,
+    }),
+    fsUpdateWrite(env, `liveFlags/${uid}_${now.getTime()}`, {
+      hostId: uid, reason, source, createdAt: now, state: 'open',
+    }),
+  ]);
+  await liveKitDeleteRoom(env, `live_${uid}`);
+}
+
+// LiveKit server API: removes everyone from the room (best effort).
+async function liveKitDeleteRoom(env, room) {
+  if (!env.LIVEKIT_URL || !env.LIVEKIT_API_KEY || !env.LIVEKIT_API_SECRET) return;
+  try {
+    const base = String(env.LIVEKIT_URL)
+      .replace(/^wss:/, 'https:').replace(/^ws:/, 'http:').replace(/\/+$/, '');
+    const token = await createLiveKitToken({
+      apiKey: env.LIVEKIT_API_KEY,
+      apiSecret: env.LIVEKIT_API_SECRET,
+      room,
+      identity: 'fly-safety',
+      canPublish: false,
+      roomCreate: true,
+    });
+    const res = await fetch(`${base}/twirp/livekit.RoomService/DeleteRoom`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ room }),
+    });
+    if (!res.ok) {
+      console.log('livekit DeleteRoom HTTP', res.status, (await res.text()).slice(0, 200));
+    }
+  } catch (err) {
+    console.log('livekit DeleteRoom failed', err.message);
+  }
+}
+
+// Cron: ends lives with no camera frame for LIVE_SILENT_MS (no ban - the
+// host may just have lost signal; a new live works right away).
+async function endSilentLives(env) {
+  try {
+    const dbToken = await getGoogleAccessToken(env, DATASTORE_SCOPE);
+    const lives = await firestoreQueryEq(env, dbToken, 'liveStreams', 'status', 'live', 50);
+    if (!lives.length) return;
+    await ensureSearchSchema(env);
+    const now = Date.now();
+    for (const live of lives) {
+      if (!isSafeUid(live.id)) continue;
+      const started = fsTimestampMs(live.fields, 'startedAt') || 0;
+      if (now - started < LIVE_SILENT_MS) continue;
+      const row = await env.SEARCH_DB.prepare(
+        'SELECT last_at FROM live_frames WHERE uid = ?1').bind(live.id).first();
+      const last = Math.max(Number(row?.last_at || 0), started);
+      if (now - last < LIVE_SILENT_MS) continue;
+      await firestoreCommit(env, dbToken, [
+        fsUpdateWrite(env, `liveStreams/${live.id}`, {
+          status: 'ended', endedAt: new Date(), endedBy: 'system',
+          endedReason: 'no_safety_check',
+        }),
+      ]);
+      await liveKitDeleteRoom(env, `live_${live.id}`);
+      console.log('end-silent-lives: ended', live.id);
+    }
+  } catch (err) {
+    console.log('end-silent-lives failed', err.message);
+  }
+}
+
 // When posting is turned off for [uid], the end time in ms - else null.
 // Any error -> null (firestore.rules still refuse the post itself).
 async function postingBanUntilMs(env, uid) {
@@ -6350,6 +6519,7 @@ async function importPrivateKey(base64Der) {
 
 async function createLiveKitToken({
   apiKey, apiSecret, room, identity, name = '', canPublish = true,
+  roomCreate = false,
 }) {
   const header = { alg: 'HS256', typ: 'JWT' };
   const now = Math.floor(Date.now() / 1000);
@@ -6367,6 +6537,8 @@ async function createLiveKitToken({
       canPublish,
       canSubscribe: true,
       canPublishData: canPublish,
+      // 4 Dec 2026 (L-AI): only the Worker's own server-API token (DeleteRoom).
+      ...(roomCreate ? { roomCreate: true } : {}),
     },
   };
 
