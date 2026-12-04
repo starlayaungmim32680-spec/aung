@@ -6216,14 +6216,24 @@ async function liveHostRefusal(env, uid) {
       const day = new Date(until).toLocaleDateString('en-GB', {
         day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC',
       });
+      // 4 Dec 2026: a Live-only pause set by the Live AI check says so -
+      // not "a strike" (the user got no strike).
+      const liveOnly = fsTimestampMs(strikes, 'liveBanUntil') === until
+        && fsString(strikes, 'liveBanReason') === 'nudity';
+      let message;
+      if (forever) {
+        message = "Going live is turned off for your account because of Fly's Community Guidelines.";
+      } else if (liveOnly) {
+        message = `Going live is paused until ${day} because Fly's AI found nudity or sexual content in your last live.`;
+      } else {
+        message = `You can't go live right now because of a Community Guidelines strike. You can go live again after ${day}.`;
+      }
       return {
         status: 403,
         body: {
           error: 'live_banned',
           until: new Date(until).toISOString(),
-          message: forever
-            ? "Going live is turned off for your account because of Fly's Community Guidelines."
-            : `You can't go live right now because of a Community Guidelines strike. You can go live again after ${day}.`,
+          message,
         },
       };
     }
