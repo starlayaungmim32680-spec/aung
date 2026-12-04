@@ -106,8 +106,10 @@
 > photo + name; ban checked before the camera prompt) - see the 4 Dec
 > 00:58 entry. 4 Dec 17:40: **L-AI FIXED on DEV** (the host's camera is
 > checked by AI every 15 s; nudity twice -> live ends + 24 h Live pause) -
-> see the 4 Dec 17:40 entry. Next: L1 (Guidelines + 18+), L2-L4
-> (reports + admin page), then all Live safety to PROD._
+> see the 4 Dec 17:40 entry. 4 Dec 23:38: **Live beauty + sharper live
+> video FIXED on DEV** (auto smooth / fair skin + auto light, H.264
+> hardware encoder, one 720p stream) - see the 4 Dec 23:38 entry. Next: L1
+> (Guidelines + 18+), L2-L4 (reports + admin page), then all Live to PROD._
 > _Latest small update: 1 Oct 2026 — chat photos/voice notes moved from
 > Cloudinary to Bunny Storage; chat streams built once; note on networks
 > that can't reach Firestore; Messenger-style Sent/Delivered/Seen and
@@ -3298,6 +3300,47 @@ OK). Play Console: Terms URL =
 > **PROD order for Live safety:** PROD APK first (it sends frames), THEN
 > the prod Worker - an old app sends no frames and the cron would end its
 > lives after 3 min._
+>
+> _4 Dec 2026 (23:38) - **Live beauty + live video quality FIXED on DEV**
+> (app only - Dart + Android native, no rules / Worker change; final APK
+> `FlyDev-bn263382307.apk`; no 5c pairs for the later rounds - no new
+> unique text, checked on the phones). Ko: "as soon as the live starts the
+> face should be smooth and fair, no options; bright even in a dark room;
+> the VIEWER must see it clearly". **(1) Beauty in the live video:** new
+> `android/app/src/main/kotlin/com/aungdev/fly/LiveBeauty.kt` - a
+> flutter_webrtc 1.6.0 frame processor
+> (`com.cloudwebrtc.webrtc.video.LocalVideoTrack.ExternalVideoFrameProcessing`,
+> added with `FlutterWebRTCPlugin.sharedSingleton.getLocalTrack(id)
+> .addProcessor`): VideoFrame -> toI420 -> packed I420 -> GPUPixel
+> `GPUPixelSourceRawData` (FRAME_TYPE_YUVI420) -> BEAUTY_FACE_FILTER
+> (skin_smoothing, whiteness; no landmarks) -> `GetI420Buffer` ->
+> JavaI420Buffer -> new VideoFrame (previous output released on the next
+> frame). So host preview, viewers AND the L-AI captureFrame all get it.
+> Channel `fly/live_beauty` enable {trackId, smooth, white} / disable,
+> registered in MainActivity (`LiveBeautyRegistrar`, step 8).
+> `build.gradle.kts`: `implementation("io.github.webrtc-sdk:android:144.7559.09")`
+> (flutter_webrtc 1.6.0 has it only as its own implementation - keep the
+> version equal when flutter_webrtc is upgraded). Light: average Y of the
+> camera frame -> gamma 0.62 (dark) .. 0.9 (bright), smoothed, applied to
+> the OUTPUT Y with a 256-byte LUT in Kotlin (NOT another GPUPixel filter -
+> see the 13 Nov CONTRAST crash note); skipped when gamma > 0.88 (bright
+> room). Speed guard: average ms per beauty frame (EMA); > 40 ms after 90
+> frames -> beauty off for that live (logged "too slow on this phone");
+> any exception -> beauty off, plain video goes on. Values (live_screen
+> .dart): smooth 0.6, white 0.28 (was 0.7 / 0.16 in the 1st try). Dart:
+> `_enableBeauty()` after going live and after a camera flip (new track
+> id), `_disableBeauty()` on end / safety end / dispose. **(2) Viewers saw
+> a soft, choppy picture** (Ko's screenshots: host preview sharp, viewer
+> soft = the SENT stream was made smaller): host `Room(roomOptions:)` now
+> 720p (`VideoParametersPresets.h720_169`), `VideoPublishOptions(
+> videoEncoding: 2.5 Mbps / 30 fps, videoCodec: 'h264' (hardware encoder -
+> LiveKit's default VP8 is mostly CPU, which the beauty also needs),
+> backupVideoCodec disabled, simulcast: false, degradationPreference:
+> balanced)`; viewer `_refreshHostTrack` calls
+> `pub.setVideoQuality(VideoQuality.HIGH)`. Ko's final test (host on
+> WiFi): clear, smooth, beauty on - OK. If a weak phone still struggles,
+> the next step is a GPU-only beauty (camera texture -> GL shader ->
+> encoder, no CPU copies)._
 >
 >
 > _Last checked against the code: 27 Sep 2026 (commit `5955a16`) — fixed

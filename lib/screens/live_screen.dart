@@ -90,6 +90,16 @@ class _GoLiveScreenState extends State<GoLiveScreen> {
   // warning (fix it now) / ended (2nd nudity frame within 60 s - the live
   // is over and going live is off for 24 h). Frames are not stored.
   static const Duration _frameEvery = Duration(seconds: 15);
+
+  // 4 Dec 2026 (Ko): beauty is simply ON when the live starts - smooth,
+  // fair skin, no options. Native GPUPixel frame processor on the camera
+  // track (android LiveBeauty.kt, channel fly/live_beauty).
+  static const MethodChannel _beautyChannel = MethodChannel('fly/live_beauty');
+  // 4 Dec 2026 (Ko): fairer + brighter; LiveBeauty.kt also lifts the light
+  // in a dark room.
+  // 0.6 (was 0.7): a bit less smoothing keeps eyes / hair sharp for viewers.
+  static const double _beautySmooth = 0.6;
+  static const double _beautyWhite = 0.28;
   Timer? _frameTimer;
   bool _frameBusy = false;
   String? _safetyWarning;
@@ -185,7 +195,34 @@ class _GoLiveScreenState extends State<GoLiveScreen> {
     }
 
     try {
-      final room = Room();
+      // 4 Dec 2026 (Ko: viewers' picture wasn't clear): 720p camera, 30 fps,
+      // up to 2.5 Mbps. 2nd try (Ko's screenshots: the host's own preview
+      // sharp, the viewer's picture soft = the SENT video was made smaller):
+      // simulcast OFF (one 720p stream - less work for the phone, which is
+      // also running the beauty, and no small layer for the server to pick).
+      // 3rd try (Ko: still soft + choppy when the host moves): H.264 instead
+      // of LiveKit's default VP8 - Android phones encode H.264 in HARDWARE
+      // (VP8 is mostly done by the CPU, which the beauty also needs), and it
+      // looks sharper at the same bitrate. `balanced` (not
+      // maintainResolution): when the network / phone is busy WebRTC trades
+      // a little of both instead of dropping the frame rate (= choppy).
+      final room = Room(
+        roomOptions: RoomOptions(
+          defaultCameraCaptureOptions: const CameraCaptureOptions(
+            params: VideoParametersPresets.h720_169,
+          ),
+          defaultVideoPublishOptions: const VideoPublishOptions(
+            videoEncoding: VideoEncoding(
+              maxBitrate: 2500 * 1000,
+              maxFramerate: 30,
+            ),
+            videoCodec: 'h264',
+            backupVideoCodec: BackupVideoCodec(enabled: false),
+            simulcast: false,
+            degradationPreference: DegradationPreference.balanced,
+          ),
+        ),
+      );
       final listener = room.createListener();
       listener.on<ParticipantConnectedEvent>((event) => setState(() {}));
       listener.on<ParticipantDisconnectedEvent>((event) => setState(() {}));
@@ -228,6 +265,7 @@ class _GoLiveScreenState extends State<GoLiveScreen> {
         _connecting = false;
       });
       _startFrameChecks();
+      unawaited(_enableBeauty());
     } catch (e) {
       // Show the real error - a generic message hides whether this was a
       // permission problem, a Firestore rules problem, or a LiveKit one.
@@ -236,6 +274,24 @@ class _GoLiveScreenState extends State<GoLiveScreen> {
         _error = 'Could not start the live stream:\n$e';
       });
     }
+  }
+
+  Future<void> _enableBeauty() async {
+    final String? id = _localVideoTrack?.mediaStreamTrack.id;
+    if (id == null) return;
+    try {
+      await _beautyChannel.invokeMethod('enable', {
+        'trackId': id,
+        'smooth': _beautySmooth,
+        'white': _beautyWhite,
+      });
+    } catch (_) {
+      // No beauty is fine - the live goes on with the plain camera.
+    }
+  }
+
+  void _disableBeauty() {
+    _beautyChannel.invokeMethod('disable').catchError((_) => null);
   }
 
   void _startFrameChecks() {
@@ -310,6 +366,7 @@ class _GoLiveScreenState extends State<GoLiveScreen> {
   // The Worker already ended the live (doc + room) - just show why.
   Future<void> _endedBySafety(String message) async {
     _stopFrameChecks();
+    _disableBeauty();
     _warningTimer?.cancel();
     _ending = true;
     try {
@@ -336,12 +393,15 @@ class _GoLiveScreenState extends State<GoLiveScreen> {
         _isFrontCamera ? CameraPosition.back : CameraPosition.front,
       );
       setState(() => _isFrontCamera = !_isFrontCamera);
+      // The flip makes a new camera track - put the beauty on it again.
+      unawaited(_enableBeauty());
     }
   }
 
   Future<void> _endLive() async {
     if (_ending) return;
     _stopFrameChecks();
+    _disableBeauty();
     setState(() => _ending = true);
 
     // "Timeline Highlights": before marking the stream ended, scan its
@@ -477,6 +537,7 @@ class _GoLiveScreenState extends State<GoLiveScreen> {
   @override
   void dispose() {
     _stopFrameChecks();
+    _disableBeauty();
     _warningTimer?.cancel();
     WakelockPlus.disable();
     _listener?.dispose();
@@ -874,6 +935,9 @@ class _LiveViewerScreenState extends State<LiveViewerScreen> {
       for (final pub in participant.videoTrackPublications) {
         if (pub.track != null) {
           track = pub.track as VideoTrack;
+          // 4 Dec 2026: ask the server for the sharpest layer (it still
+          // drops to a smaller one by itself if my network can't keep up).
+          pub.setVideoQuality(VideoQuality.HIGH);
           break;
         }
       }

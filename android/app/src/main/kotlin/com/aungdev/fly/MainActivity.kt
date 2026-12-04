@@ -123,6 +123,9 @@ class MainActivity : FlutterActivity() {
         //    (BeautyLab.kt + BeautyRecorder.kt, both flavors since 14 Nov
         //    2026; the old prod stub is gone).
         BeautyLabRegistrar.register(this, flutterEngine)
+        // 8. "fly/live_beauty" (4 Dec 2026) - GPUPixel beauty inside the
+        //    live video (LiveBeauty.kt, a flutter_webrtc frame processor).
+        LiveBeautyRegistrar.register(this, flutterEngine)
         linksChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "fly/links").also {
             it.setMethodCallHandler { call, result ->
                 when (call.method) {

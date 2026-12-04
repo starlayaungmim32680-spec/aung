@@ -126,4 +126,10 @@ dependencies {
     // its licence was asked about upstream (gpupixel issue #253, no answer
     // yet as of 14 Nov 2026) - re-check before the Play Store release.
     implementation(files("libs/gpupixel-release.aar"))
+    // 4 Dec 2026 - Live beauty (LiveBeauty.kt) uses WebRTC's Java classes
+    // (VideoFrame, JavaI420Buffer). flutter_webrtc 1.6.0 brings this exact
+    // library but only as its own `implementation`, so the app names it too
+    // (same version -> one copy in the APK). If flutter_webrtc is upgraded,
+    // match the version in its android/build.gradle.
+    implementation("io.github.webrtc-sdk:android:144.7559.09")
 }
