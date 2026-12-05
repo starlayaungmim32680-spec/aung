@@ -91,6 +91,10 @@ class _GoLiveScreenState extends State<GoLiveScreen> {
   // is over and going live is off for 24 h). Frames are not stored.
   static const Duration _frameEvery = Duration(seconds: 15);
 
+  // 5 Dec 2026 (Live safety L1): raise this when the Live Guidelines change
+  // so every host agrees to the new ones once.
+  static const int _liveRulesVersion = 1;
+
   // 4 Dec 2026 (Ko): beauty is simply ON when the live starts - smooth,
   // fair skin, no options. Native GPUPixel frame processor on the camera
   // track (android LiveBeauty.kt, channel fly/live_beauty).
@@ -130,6 +134,7 @@ class _GoLiveScreenState extends State<GoLiveScreen> {
     // 2 Dec 2026 (B1): never a name made from my email.
     String hostName = 'Fly user';
     String hostPhoto = '';
+    bool agreedToLiveRules = false;
     try {
       final myProfile =
           await FirebaseFirestore.instance.collection('users').doc(_uid).get();
@@ -138,8 +143,40 @@ class _GoLiveScreenState extends State<GoLiveScreen> {
           ? data!['displayName']
           : hostName;
       hostPhoto = (data?['photoUrl'] as String?) ?? '';
+      final Object? v = data?['liveAgreeVersion'];
+      agreedToLiveRules = v is num && v >= _liveRulesVersion;
     } catch (_) {
       // Keep fallback name
+    }
+
+    // 5 Dec 2026 (Live safety L1): the first time I go live, the Live
+    // Guidelines + "I am 18 or older". Saved on my users doc
+    // (liveAgreedAt / liveAgreeVersion) so it's asked only once - a new
+    // _liveRulesVersion asks everyone again. "Not now" = back, no live.
+    if (!agreedToLiveRules) {
+      if (!mounted) return;
+      final bool agreed = await showModalBottomSheet<bool>(
+            context: context,
+            isScrollControlled: true,
+            isDismissible: false,
+            enableDrag: false,
+            backgroundColor: Colors.transparent,
+            builder: (_) => const _LiveGuidelinesSheet(),
+          ) ??
+          false;
+      if (!agreed) {
+        if (mounted) Navigator.of(context).pop();
+        return;
+      }
+      try {
+        await FirebaseFirestore.instance.collection('users').doc(_uid).set({
+          'liveAgreedAt': FieldValue.serverTimestamp(),
+          'liveAgreeVersion': _liveRulesVersion,
+        }, SetOptions(merge: true)).timeout(const Duration(seconds: 15));
+      } catch (_) {
+        // Agreed on this phone just now - go on; asked again next time.
+      }
+      if (!mounted) return;
     }
 
     final details = await _fetchLiveKitConnectionDetails(
@@ -729,6 +766,218 @@ class _GoLiveScreenState extends State<GoLiveScreen> {
 // viewers are reacting (❤️😂😮👏🔥all counted together) over the last
 // ~40 seconds, host-only, so the streamer can see which moments are
 // landing without reading through the comment/reaction stream itself.
+// 5 Dec 2026 (Live safety L1): shown the first time someone goes live.
+// "I agree" stays off until "I am 18 or older" is ticked. Returns true when
+// they agree, false for "Not now".
+class _LiveGuidelinesSheet extends StatefulWidget {
+  const _LiveGuidelinesSheet();
+
+  @override
+  State<_LiveGuidelinesSheet> createState() => _LiveGuidelinesSheetState();
+}
+
+class _LiveGuidelinesSheetState extends State<_LiveGuidelinesSheet> {
+  bool _is18 = false;
+
+  static const List<(IconData, String, String)> _rules = [
+    (
+      Icons.no_adult_content,
+      'No nudity or sexual content',
+      'Fly\'s AI checks your camera during the live. If it finds nudity or '
+          'sexual content, your live ends and going live is paused for 24 hours.',
+    ),
+    (
+      Icons.block,
+      'No violence, hate or bullying',
+      'No hurting, threatening or making fun of anyone, and no dangerous acts.',
+    ),
+    (
+      Icons.child_care,
+      'Keep children safe',
+      'Never show a child in a sexual or unsafe way.',
+    ),
+    (
+      Icons.lock_outline,
+      'Respect privacy',
+      'Don\'t show other people\'s private information without their OK.',
+    ),
+    (
+      Icons.flag_outlined,
+      'Viewers can report your live',
+      'Breaking these rules can end your live and turn off Live for your account.',
+    ),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final double bottom = MediaQuery.of(context).padding.bottom;
+    return Container(
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.of(context).size.height * 0.9,
+      ),
+      decoration: const BoxDecoration(
+        color: Color(0xFF16161C),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      padding: EdgeInsets.fromLTRB(20, 12, 20, 16 + bottom),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Center(
+            child: Container(
+              width: 40,
+              height: 4,
+              decoration: BoxDecoration(
+                color: Colors.white24,
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+          ),
+          const SizedBox(height: 18),
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: Colors.redAccent.withValues(alpha: 0.15),
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(Icons.sensors,
+                    color: Colors.redAccent, size: 24),
+              ),
+              const SizedBox(width: 12),
+              const Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Before you go live',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 20,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    SizedBox(height: 2),
+                    Text(
+                      'Fly Live Guidelines',
+                      style: TextStyle(color: Colors.white60, fontSize: 13),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          Flexible(
+            child: SingleChildScrollView(
+              child: Column(
+                children: [
+                  for (final r in _rules)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 14),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Icon(r.$1, color: Colors.white70, size: 22),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  r.$2,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  r.$3,
+                                  style: const TextStyle(
+                                    color: Colors.white60,
+                                    fontSize: 13,
+                                    height: 1.35,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 4),
+          Material(
+            color: Colors.white.withValues(alpha: 0.06),
+            borderRadius: BorderRadius.circular(14),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(14),
+              onTap: () => setState(() => _is18 = !_is18),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                child: Row(
+                  children: [
+                    Checkbox(
+                      value: _is18,
+                      onChanged: (v) => setState(() => _is18 = v ?? false),
+                      activeColor: Colors.redAccent,
+                      side: const BorderSide(color: Colors.white54, width: 1.5),
+                    ),
+                    const Expanded(
+                      child: Text(
+                        'I am 18 or older',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+          SizedBox(
+            height: 50,
+            child: ElevatedButton(
+              onPressed: _is18 ? () => Navigator.of(context).pop(true) : null,
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.redAccent,
+                foregroundColor: Colors.white,
+                disabledBackgroundColor: Colors.white12,
+                disabledForegroundColor: Colors.white38,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(25),
+                ),
+              ),
+              child: const Text(
+                'I agree - go live',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+              ),
+            ),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text(
+              'Not now',
+              style: TextStyle(color: Colors.white60, fontSize: 15),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _ReactionPulseBar extends StatelessWidget {
   final String hostId;
 

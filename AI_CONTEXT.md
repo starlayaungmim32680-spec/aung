@@ -108,8 +108,10 @@
 > checked by AI every 15 s; nudity twice -> live ends + 24 h Live pause) -
 > see the 4 Dec 17:40 entry. 4 Dec 23:38: **Live beauty + sharper live
 > video FIXED on DEV** (auto smooth / fair skin + auto light, H.264
-> hardware encoder, one 720p stream) - see the 4 Dec 23:38 entry. Next: L1
-> (Guidelines + 18+), L2-L4 (reports + admin page), then all Live to PROD._
+> hardware encoder, one 720p stream) - see the 4 Dec 23:38 entry.
+> 5 Dec 20:54: **L1 FIXED on DEV** (first live: Live Guidelines + "I am 18
+> or older" -> I agree, saved once on the users doc) - see the 5 Dec 20:54
+> entry. Next: L2-L4 (reports + admin page), then all Live to PROD._
 > _Latest small update: 1 Oct 2026 — chat photos/voice notes moved from
 > Cloudinary to Bunny Storage; chat streams built once; note on networks
 > that can't reach Firestore; Messenger-style Sent/Delivered/Seen and
@@ -3342,6 +3344,24 @@ OK). Play Console: Terms URL =
 > the next step is a GPU-only beauty (camera texture -> GL shader ->
 > encoder, no CPU copies)._
 >
+> _5 Dec 2026 (20:54) - **Live safety L1 FIXED on DEV** (app only -
+> `lib/screens/live_screen.dart`, no rules / Worker change; APK
+> `FlyDev-bn263392017.apk`; 5c pair "I am 18 or older" / "_liveRulesVersion"
+> both True). The first time someone goes live, `_goLive()` (after reading
+> my users doc, BEFORE the token / camera) shows `_LiveGuidelinesSheet`
+> (bottom sheet, not dismissible): "Before you go live - Fly Live
+> Guidelines", 5 rules (no nudity / sexual - AI checks, 24 h pause; no
+> violence / hate / bullying; keep children safe; respect privacy; viewers
+> can report). "I agree - go live" is off until "I am 18 or older" is
+> ticked; "Not now" pops the screen. On agree: `users/{uid}` set merge
+> `{liveAgreedAt: serverTimestamp, liveAgreeVersion: 1}` (15 s timeout; a
+> failed write still goes live this time and asks again next time). Asked
+> again only when `_liveRulesVersion` (GoLiveScreen) is raised. Users may
+> write their own doc (rules only block `email` / coins), so no rules
+> change. Client-only check (not enforced by the Worker) - fine for now.
+> Ko tested: sheet, button off/on, Not now, agree -> live, 2nd time no
+> sheet - OK._
+>
 >
 > _Last checked against the code: 27 Sep 2026 (commit `5955a16`) — fixed
 > the nav-bar description, package list and feature list, and added Sky
@@ -5291,9 +5311,9 @@ Order: L5 -> L-AI -> L1 -> L2/L3/L4 -> (L6).**
       live (LiveKit room + liveStreams doc), set liveBanUntil, show it on
       the admin page, appeal like videos. No frame for ~45 s -> end the
       live (a changed app can't just stop sending). Frames are not kept.
-  L1. First time going live: Live Guidelines + "I am 18 or older" ->
-      I agree. Also: show the ban BEFORE asking for camera / mic, and hide
-      the LIVE badge / flip button while an error shows.
+  L1. **FIXED on DEV 5 Dec 2026 (20:54 entry).** First time going live:
+      Live Guidelines + "I am 18 or older" -> I agree. (The ban-before-
+      camera and LIVE badge parts were done in the 4 Dec 00:58 entry.)
   L2. Viewer ⚑ Report on a live (Nudity / sexual, Minor in danger,
       Violence, Harassment, ...).
   L3. 3 different people report "Nudity / sexual" within ~5 min -> the
@@ -5301,6 +5321,28 @@ Order: L5 -> L-AI -> L1 -> L2/L3/L4 -> (L6).**
   L4. Admin page for live reports: End live / Live ban 1 d, 7 d, forever
       / Close account / Dismiss.
   L6. (maybe) Account at least 7 days old to go live.
+**Future ideas (Ko, 4-5 Dec 2026 - talked about, NOT planned yet):**
+  - **Fly Holo Call** (Ko's dream: the caller appears "in the room", made
+    of their own colours / light). Honest limits told to Ko: a phone can't
+    put light in the air - without extra hardware it's on the screen;
+    real see-it-with-your-eyes needs a Pepper's-ghost plastic pyramid
+    (Ko: no - users would have to buy / make one) or AR glasses (the
+    future, 3-5 years). Phone-only ideas offered: (1) **Window Call** -
+    front camera tracks my head, the caller moves in 3D like looking
+    through a window (no glasses); (2) **Together Call** - both people's
+    backgrounds removed, sitting together in one scene (tea shop,
+    Shwedagon at night, beach), photo to share; (3) **Holo Mode** - the
+    caller rebuilt from glowing light dots, forms on answer / breaks apart
+    on hang-up. Suggested 1 + 3 = "Fly Holo Window". AR table plan (back
+    camera, ARCore, tap the table, caller lands there; phone ~45 deg,
+    40-60 cm): stage 1 call background blur / remove (ML Kit Selfie
+    Segmentation), stage 2 ARCore demo on DEV, stage 3 Fly styling,
+    later 3D avatar. Caveat: front + back camera at once only on some
+    phones (else send voice + profile photo while in Holo). Ready for AR
+    glasses later.
+  - **Revenue ideas** (Ko: no money for a lawyer now; ads alone aren't
+    enough): Fly Class (paid live lessons), passport stamps, Fly Local
+    (local shops), direct ads sold to companies.
   B12. **FIXED on DEV 3 Dec 2026 (01:52 entry).** **Can't change who
       can see a video after posting** (Ko, 3 Dec 00:46) - the audience (Everyone / Friends / Only me) is only picked
       in `upload_screen.dart`; the video's ••• menu has only Delete. Add
