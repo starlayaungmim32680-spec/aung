@@ -111,7 +111,11 @@
 > hardware encoder, one 720p stream) - see the 4 Dec 23:38 entry.
 > 5 Dec 20:54: **L1 FIXED on DEV** (first live: Live Guidelines + "I am 18
 > or older" -> I agree, saved once on the users doc) - see the 5 Dec 20:54
-> entry. Next: L2-L4 (reports + admin page), then all Live to PROD._
+> entry. 5 Dec 23:46: **L2 + L3 FIXED on DEV** (viewer ⚑ Report; 3
+> different viewers report nudity / child safety within 5 min -> live
+> ends + 24 h pause) + old comments no longer show in a new live + 4G
+> video (1.6 Mbps / 24 fps, "Weak connection" pill) - see the 5 Dec 23:46
+> entry. Next: L4 (admin page for live reports), then all Live to PROD._
 > _Latest small update: 1 Oct 2026 — chat photos/voice notes moved from
 > Cloudinary to Bunny Storage; chat streams built once; note on networks
 > that can't reach Firestore; Messenger-style Sent/Delivered/Seen and
@@ -3362,6 +3366,44 @@ OK). Play Console: Terms URL =
 > Ko tested: sheet, button off/on, Not now, agree -> live, 2nd time no
 > sheet - OK._
 >
+> _5 Dec 2026 (23:46) - **Live safety L2 + L3 FIXED on DEV**, plus two
+> Live fixes (Worker + app; no rules change; final APK built 23:13, 5c
+> "Host's connection is weak" / "maxBitrate: 1600" True). **L2 (app):**
+> viewer top bar has a ⚑ button (left of X; hidden while connecting /
+> ended / error) -> `_LiveReportSheet` "Report this live" with 7 reasons =
+> the Worker's REPORT_REASONS keys (sexual, child_safety, violence, hate,
+> self_harm, spam, other) -> POST `/live-report {hostId, reason}` ->
+> SnackBar "Thanks for reporting..."; the flag turns red; a 2nd tap says
+> "You already reported this live". **L3 (Worker):** `handleLiveReport`:
+> refuses own live; live not 'live' -> {ok, ended}; writes
+> `liveReports/{hostId}_{sessionMs}_{reporter}` (sessionMs = liveStreams
+> startedAt; Worker-only collection - no rules match = denied to apps)
+> {hostId, reporterId, reason, counted, sessionStartedAt, createdAt,
+> status 'pending'}; "counted" like post reports (termsAcceptedAt >=
+> REPORT_MIN_ACCOUNT_AGE_HOURS, reporterStanding rejected < 3). Counted
+> 'sexual' / 'child_safety' reports go into D1 `live_reports(host_id,
+> session_ms, reporter, at)`; >= `LIVE_REPORT_END_AT` (default 3; Text
+> variable only for testing) different reporters within 5 min ->
+> `liveEndForSafety(env, hostId, 'reported', 'reports')` (room closed,
+> liveBanUntil +24 h, liveBanReason 'reported', liveFlags doc).
+> `liveHostRefusal` now says "Going live is paused until {day} because
+> several viewers reported your last live for breaking the Live
+> Guidelines." for 'reported'. Host app: on RoomDisconnectedEvent it
+> reads its liveStreams doc; endedBy 'reports' -> "Your live was ended
+> because several viewers reported it ... You can go live again in 24
+> hours." (also turns the beauty off). Tested with LIVE_REPORT_END_AT=1
+> (deleted after) - OK. **Old comments in a new live (Ko):** all lives of
+> a host share liveStreams/{hostId}/comments, so `_LiveCommentStream`
+> now reads startedAt first and listens with `where('createdAt', >=
+> startedAt)` (fallback: last 30 s). **Viewer picture blurry / blocky /
+> choppy (Ko: host on 4G, viewer on the HOST's hotspot = one 4G link
+> carried upload + download):** host encoding 2.5 Mbps / 30 fps ->
+> **1.6 Mbps / 24 fps** (720p H.264 kept); LiveKit
+> `ParticipantConnectionQualityUpdatedEvent` -> orange `_WeakNetChip`
+> "Weak connection" (host, own link poor/lost) / "Host's connection is
+> weak" or "Your connection is weak" (viewer). Test with the viewer on
+> its OWN network. Ko tested all - OK._
+>
 >
 > _Last checked against the code: 27 Sep 2026 (commit `5955a16`) — fixed
 > the nav-bar description, package list and feature list, and added Sky
@@ -5314,10 +5356,11 @@ Order: L5 -> L-AI -> L1 -> L2/L3/L4 -> (L6).**
   L1. **FIXED on DEV 5 Dec 2026 (20:54 entry).** First time going live:
       Live Guidelines + "I am 18 or older" -> I agree. (The ban-before-
       camera and LIVE badge parts were done in the 4 Dec 00:58 entry.)
-  L2. Viewer ⚑ Report on a live (Nudity / sexual, Minor in danger,
-      Violence, Harassment, ...).
-  L3. 3 different people report "Nudity / sexual" within ~5 min -> the
-      Worker ends the live + liveBanUntil until Ko reviews.
+  L2. **FIXED on DEV 5 Dec 2026 (23:46 entry).** Viewer ⚑ Report on a
+      live (Nudity / sexual, Minor in danger, Violence, Harassment, ...).
+  L3. **FIXED on DEV 5 Dec 2026 (23:46 entry).** 3 different people
+      report "Nudity / sexual" (or child safety) within ~5 min -> the
+      Worker ends the live + liveBanUntil 24 h (L4: Ko can extend).
   L4. Admin page for live reports: End live / Live ban 1 d, 7 d, forever
       / Close account / Dismiss.
   L6. (maybe) Account at least 7 days old to go live.

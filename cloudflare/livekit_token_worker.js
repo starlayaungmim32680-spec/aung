@@ -543,6 +543,10 @@ export default {
     if (path === '/live-frame') {
       return handleLiveFrame(body, env, caller);
     }
+    // 5 Dec 2026 (Live safety L2 + L3): a viewer reports a live.
+    if (path === '/live-report') {
+      return handleLiveReport(body, env, caller);
+    }
     return handleTokenRequest(body, env, caller);
   },
 };
@@ -2653,6 +2657,13 @@ async function ensureSearchSchema(env) {
     `CREATE TABLE IF NOT EXISTS live_frames (
        uid TEXT PRIMARY KEY, last_at INTEGER NOT NULL,
        flag_at INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID`,
+    // 5 Dec 2026 (Live safety L3): one row per viewer who reported a live
+    // for nudity / sexual / child safety (counted reporters only), per
+    // live session (session_ms = liveStreams startedAt).
+    `CREATE TABLE IF NOT EXISTS live_reports (
+       host_id TEXT NOT NULL, session_ms INTEGER NOT NULL,
+       reporter TEXT NOT NULL, at INTEGER NOT NULL,
+       PRIMARY KEY (host_id, session_ms, reporter)) WITHOUT ROWID`,
   ];
   await env.SEARCH_DB.batch(statements.map((sql) => env.SEARCH_DB.prepare(sql)));
   searchSchemaReady = true;
@@ -6218,13 +6229,16 @@ async function liveHostRefusal(env, uid) {
       });
       // 4 Dec 2026: a Live-only pause set by the Live AI check says so -
       // not "a strike" (the user got no strike).
-      const liveOnly = fsTimestampMs(strikes, 'liveBanUntil') === until
-        && fsString(strikes, 'liveBanReason') === 'nudity';
+      const liveBanReason = fsString(strikes, 'liveBanReason');
+      const liveOnly = fsTimestampMs(strikes, 'liveBanUntil') === until;
       let message;
       if (forever) {
         message = "Going live is turned off for your account because of Fly's Community Guidelines.";
-      } else if (liveOnly) {
+      } else if (liveOnly && liveBanReason === 'nudity') {
         message = `Going live is paused until ${day} because Fly's AI found nudity or sexual content in your last live.`;
+      } else if (liveOnly && liveBanReason === 'reported') {
+        // 5 Dec 2026 (L3): ended by viewers' reports.
+        message = `Going live is paused until ${day} because several viewers reported your last live for breaking the Live Guidelines.`;
       } else {
         message = `You can't go live right now because of a Community Guidelines strike. You can go live again after ${day}.`;
       }
@@ -6372,6 +6386,82 @@ async function liveKitDeleteRoom(env, room) {
     }
   } catch (err) {
     console.log('livekit DeleteRoom failed', err.message);
+  }
+}
+
+// ---- Live safety L2 + L3 (5 Dec 2026) ----
+// POST /live-report {hostId, reason} from a viewer (reasons = the same
+// REPORT_REASONS as posts). Every report is kept in liveReports/
+// {hostId}_{sessionMs}_{reporter} (Worker-only collection; one per viewer
+// per live) for the admin page. A report is "counted" like post reports:
+// account >= REPORT_MIN_ACCOUNT_AGE_HOURS old and fewer than
+// REPORT_MAX_REJECTED rejected reports. When LIVE_REPORT_END_AT (default
+// 3, a Worker Text variable can lower it for testing) DIFFERENT counted
+// viewers report 'sexual' or 'child_safety' within LIVE_REPORT_WINDOW_MS,
+// the live ends exactly like the AI end (liveEndForSafety): room closed,
+// going live paused 24 h (liveBanReason 'reported'), a liveFlags doc for
+// Ko. Other reasons are only kept for Ko.
+const LIVE_REPORT_WINDOW_MS = 5 * 60 * 1000;
+const LIVE_REPORT_SEVERE = new Set(['sexual', 'child_safety']);
+function liveReportEndAt(env) {
+  const n = Number(env.LIVE_REPORT_END_AT);
+  return Number.isInteger(n) && n >= 1 ? n : 3;
+}
+
+async function handleLiveReport(body, env, caller) {
+  const uid = caller && caller.uid;
+  if (!isSafeUid(uid)) return jsonResponse({ error: 'not allowed' }, 403);
+  const hostId = String(body.hostId || '');
+  if (!isSafeUid(hostId)) return jsonResponse({ error: 'bad host' }, 400);
+  if (hostId === uid) return jsonResponse({ error: 'own live' }, 400);
+  const reason = REPORT_REASONS.has(body.reason) ? body.reason : 'other';
+  try {
+    const dbToken = await getGoogleAccessToken(env, DATASTORE_SCOPE);
+    const [live, reporter, standing] = await Promise.all([
+      firestoreGetFields(env, dbToken, `liveStreams/${hostId}`),
+      firestoreGetFields(env, dbToken, `users/${uid}`),
+      firestoreGetFields(env, dbToken, `reporterStanding/${uid}`),
+    ]);
+    if (!live || fsString(live, 'status') !== 'live') {
+      return jsonResponse({ ok: true, ended: true });
+    }
+    const sessionMs = fsTimestampMs(live, 'startedAt') || 0;
+    const joinedAt = fsTimestampMs(reporter, 'termsAcceptedAt');
+    const counted = joinedAt !== null &&
+      Date.now() - joinedAt >= reportMinAccountAgeMs(env) &&
+      fsInt(standing, 'rejected') < REPORT_MAX_REJECTED;
+    const now = Date.now();
+    await firestorePatch(env, dbToken, `liveReports/${hostId}_${sessionMs}_${uid}`, {
+      hostId,
+      reporterId: uid,
+      reason,
+      counted,
+      sessionStartedAt: new Date(sessionMs),
+      createdAt: new Date(now),
+      status: 'pending',
+    });
+    if (!counted || !LIVE_REPORT_SEVERE.has(reason) || !env.SEARCH_DB) {
+      return jsonResponse({ ok: true });
+    }
+    await ensureSearchSchema(env);
+    await env.SEARCH_DB.prepare(
+      `INSERT INTO live_reports (host_id, session_ms, reporter, at)
+       VALUES (?1, ?2, ?3, ?4)
+       ON CONFLICT(host_id, session_ms, reporter) DO UPDATE SET at = ?4`)
+      .bind(hostId, sessionMs, uid, now).run();
+    const row = await env.SEARCH_DB.prepare(
+      `SELECT COUNT(*) AS n FROM live_reports
+       WHERE host_id = ?1 AND session_ms = ?2 AND at >= ?3`)
+      .bind(hostId, sessionMs, now - LIVE_REPORT_WINDOW_MS).first();
+    if (Number(row?.n || 0) >= liveReportEndAt(env)) {
+      await liveEndForSafety(env, hostId, 'reported', 'reports');
+      console.log('live-report: ended', hostId);
+      return jsonResponse({ ok: true, ended: true });
+    }
+    return jsonResponse({ ok: true });
+  } catch (err) {
+    console.log('live-report failed', err.message);
+    return jsonResponse({ error: 'failed' }, 503);
   }
 }
 

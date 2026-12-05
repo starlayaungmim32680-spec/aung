@@ -108,6 +108,10 @@ class _GoLiveScreenState extends State<GoLiveScreen> {
   bool _frameBusy = false;
   String? _safetyWarning;
   Timer? _warningTimer;
+  // 5 Dec 2026 (Ko: viewers' picture blurry / blocky / choppy on 4G):
+  // LiveKit tells us when MY upload is weak - show it so the host knows
+  // it's the network (move closer to WiFi) and not the app.
+  bool _weakNet = false;
 
   String get _uid => FirebaseAuth.instance.currentUser?.uid ?? '';
   String get _roomName => 'live_$_uid';
@@ -249,9 +253,14 @@ class _GoLiveScreenState extends State<GoLiveScreen> {
             params: VideoParametersPresets.h720_169,
           ),
           defaultVideoPublishOptions: const VideoPublishOptions(
+            // 5 Dec 2026 (4th try, Ko: host on 4G, viewer on a hotspot ->
+            // blurry + blocky + choppy): 2.5 Mbps was more than a 4G
+            // upload keeps up with, so packets were lost (blocks) and
+            // frames dropped (choppy). 1.6 Mbps at 24 fps is still sharp
+            // for 720p H.264 and fits a normal 4G upload.
             videoEncoding: VideoEncoding(
-              maxBitrate: 2500 * 1000,
-              maxFramerate: 30,
+              maxBitrate: 1600 * 1000,
+              maxFramerate: 24,
             ),
             videoCodec: 'h264',
             backupVideoCodec: BackupVideoCodec(enabled: false),
@@ -263,16 +272,24 @@ class _GoLiveScreenState extends State<GoLiveScreen> {
       final listener = room.createListener();
       listener.on<ParticipantConnectedEvent>((event) => setState(() {}));
       listener.on<ParticipantDisconnectedEvent>((event) => setState(() {}));
+      listener.on<ParticipantConnectionQualityUpdatedEvent>((event) {
+        if (event.participant is! LocalParticipant || !mounted) return;
+        final bool weak = event.connectionQuality == ConnectionQuality.poor ||
+            event.connectionQuality == ConnectionQuality.lost;
+        if (weak != _weakNet) setState(() => _weakNet = weak);
+      });
       // 4 Dec 2026 (L-AI): the Worker can close the room (AI check, or no
       // frames for 3 min). If I didn't end it myself, say so.
       listener.on<RoomDisconnectedEvent>((event) {
         if (_ending || !mounted) return;
         _stopFrameChecks();
+        _disableBeauty();
         setState(() {
           _error ??= 'Your live has ended.';
           _room = null;
           _localVideoTrack = null;
         });
+        unawaited(_explainEnd());
       });
 
       await room.connect(details['url']!, details['token']!);
@@ -419,6 +436,28 @@ class _GoLiveScreenState extends State<GoLiveScreen> {
           : 'Your live was ended because it broke the Live Guidelines.';
     });
   }
+
+  // 5 Dec 2026 (Live safety L3): the room closed and I didn't end it -
+  // if viewers' reports ended it, say so (the Worker wrote endedBy).
+  Future<void> _explainEnd() async {
+    try {
+      final doc = await FirebaseFirestore.instance
+          .collection('liveStreams')
+          .doc(_uid)
+          .get()
+          .timeout(const Duration(seconds: 10));
+      if (!mounted || doc.data()?['endedBy'] != 'reports') return;
+      HapticFeedback.heavyImpact();
+      setState(() => _error = _reportedEndMessage);
+    } catch (_) {
+      // Keep "Your live has ended."
+    }
+  }
+
+  static const String _reportedEndMessage =
+      'Your live was ended because several viewers reported it for breaking '
+      'the Live Guidelines (nudity, sexual content or child safety). You can '
+      'go live again in 24 hours.';
 
   Future<void> _flipCamera() async {
     final lp = _room?.localParticipant;
@@ -680,6 +719,10 @@ class _GoLiveScreenState extends State<GoLiveScreen> {
                           },
                         ),
                       ),
+                    if (!_connecting && _error == null && _weakNet) ...[
+                      const SizedBox(width: 8),
+                      const _WeakNetChip(label: 'Weak connection'),
+                    ],
                     const Spacer(),
                     if (!_connecting && _error == null) ...[
                       GestureDetector(
@@ -978,6 +1021,128 @@ class _LiveGuidelinesSheetState extends State<_LiveGuidelinesSheet> {
   }
 }
 
+// 5 Dec 2026: small orange "weak connection" pill (host + viewer).
+class _WeakNetChip extends StatelessWidget {
+  final String label;
+
+  const _WeakNetChip({required this.label});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: Colors.orange.withValues(alpha: 0.85),
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(Icons.signal_cellular_alt_1_bar,
+              color: Colors.white, size: 14),
+          const SizedBox(width: 4),
+          Text(
+            label,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// 5 Dec 2026 (Live safety L2): the viewer's "Report this live" reasons.
+// Keys = the Worker's REPORT_REASONS. Returns the picked key (null = closed).
+class _LiveReportSheet extends StatelessWidget {
+  const _LiveReportSheet();
+
+  static const List<(String, IconData, String)> _reasons = [
+    ('sexual', Icons.no_adult_content, 'Nudity or sexual content'),
+    ('child_safety', Icons.child_care, 'A child may be in danger'),
+    ('violence', Icons.dangerous_outlined, 'Violence or dangerous acts'),
+    ('hate', Icons.block, 'Hate or bullying'),
+    ('self_harm', Icons.healing_outlined, 'Self-harm or suicide'),
+    ('spam', Icons.report_gmailerrorred_outlined, 'Spam or scam'),
+    ('other', Icons.more_horiz, 'Something else'),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final double bottom = MediaQuery.of(context).padding.bottom;
+    return Container(
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.of(context).size.height * 0.85,
+      ),
+      decoration: const BoxDecoration(
+        color: Color(0xFF16161C),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      padding: EdgeInsets.fromLTRB(8, 12, 8, 8 + bottom),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Center(
+            child: Container(
+              width: 40,
+              height: 4,
+              decoration: BoxDecoration(
+                color: Colors.white24,
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+          ),
+          const Padding(
+            padding: EdgeInsets.fromLTRB(16, 16, 16, 4),
+            child: Text(
+              'Report this live',
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: 19,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+          const Padding(
+            padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: Text(
+              "Why are you reporting it? The host won't know it was you.",
+              style: TextStyle(color: Colors.white60, fontSize: 13),
+            ),
+          ),
+          Flexible(
+            child: SingleChildScrollView(
+              child: Column(
+                children: [
+                  for (final r in _reasons)
+                    ListTile(
+                      leading: Icon(r.$2,
+                          color: r.$1 == 'sexual' || r.$1 == 'child_safety'
+                              ? Colors.redAccent
+                              : Colors.white70),
+                      title: Text(
+                        r.$3,
+                        style:
+                            const TextStyle(color: Colors.white, fontSize: 15),
+                      ),
+                      trailing: const Icon(Icons.chevron_right,
+                          color: Colors.white38),
+                      onTap: () => Navigator.of(context).pop(r.$1),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _ReactionPulseBar extends StatelessWidget {
   final String hostId;
 
@@ -1092,8 +1257,65 @@ class _LiveViewerScreenState extends State<LiveViewerScreen> {
   bool _connecting = true;
   bool _ended = false;
   String? _error;
+  // 5 Dec 2026 (Live safety L2): my report for this live was sent.
+  bool _reported = false;
+  bool _reporting = false;
+  // 5 Dec 2026: weak network on the host's side or mine (LiveKit's
+  // connection quality) - shown so a blurry picture has a reason.
+  bool _hostWeak = false;
+  bool _meWeak = false;
 
   String get _myId => FirebaseAuth.instance.currentUser?.uid ?? '';
+
+  // 5 Dec 2026 (Live safety L2 + L3): ⚑ -> pick a reason -> POST
+  // /live-report. The Worker keeps it for Ko; enough "Nudity / sexual" or
+  // "child" reports from different viewers end the live by themselves.
+  Future<void> _reportLive() async {
+    if (_reporting) return;
+    final messenger = ScaffoldMessenger.of(context);
+    if (_reported) {
+      messenger.showSnackBar(const SnackBar(
+        content: Text('You already reported this live. Thanks for helping '
+            'keep Fly safe.'),
+      ));
+      return;
+    }
+    final String? reason = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => const _LiveReportSheet(),
+    );
+    if (reason == null || !mounted) return;
+    setState(() => _reporting = true);
+    bool ok = false;
+    try {
+      final http.Response res = await http
+          .post(
+            Uri.parse('$kTokenServerUrl/live-report'),
+            headers: {
+              ...await workerAuthHeaders(),
+              'Content-Type': 'application/json',
+            },
+            body: jsonEncode({'hostId': widget.hostId, 'reason': reason}),
+          )
+          .timeout(const Duration(seconds: 20));
+      ok = res.statusCode == 200;
+    } catch (_) {
+      ok = false;
+    }
+    if (!mounted) return;
+    setState(() {
+      _reporting = false;
+      if (ok) _reported = true;
+    });
+    messenger.showSnackBar(SnackBar(
+      content: Text(ok
+          ? 'Thanks for reporting. Fly will look at this live.'
+          : "Couldn't send your report. Check your connection and try "
+              'again.'),
+    ));
+  }
 
   @override
   void initState() {
@@ -1145,6 +1367,18 @@ class _LiveViewerScreenState extends State<LiveViewerScreen> {
         ..on<TrackUnsubscribedEvent>((event) => _refreshHostTrack())
         ..on<ParticipantDisconnectedEvent>((event) {
           if (mounted) setState(() => _ended = true);
+        })
+        ..on<ParticipantConnectionQualityUpdatedEvent>((event) {
+          if (!mounted) return;
+          final bool weak = event.connectionQuality == ConnectionQuality.poor ||
+              event.connectionQuality == ConnectionQuality.lost;
+          setState(() {
+            if (event.participant is LocalParticipant) {
+              _meWeak = weak;
+            } else {
+              _hostWeak = weak;
+            }
+          });
         });
 
       await room.connect(details['url']!, details['token']!);
@@ -1323,9 +1557,44 @@ class _LiveViewerScreenState extends State<LiveViewerScreen> {
                             style: const TextStyle(
                                 color: Colors.white70, fontSize: 12),
                           ),
+                        if (!_ended && _error == null && (_meWeak || _hostWeak))
+                          Padding(
+                            padding: const EdgeInsets.only(top: 4),
+                            child: _WeakNetChip(
+                              label: _meWeak
+                                  ? 'Your connection is weak'
+                                  : "Host's connection is weak",
+                            ),
+                          ),
                       ],
                     ),
                   ),
+                  if (!_ended && !_connecting && _error == null) ...[
+                    GestureDetector(
+                      onTap: _reportLive,
+                      child: Container(
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.5),
+                          shape: BoxShape.circle,
+                        ),
+                        child: _reporting
+                            ? const SizedBox(
+                                width: 20,
+                                height: 20,
+                                child: CircularProgressIndicator(
+                                    strokeWidth: 2, color: Colors.white),
+                              )
+                            : Icon(
+                                _reported ? Icons.flag : Icons.flag_outlined,
+                                color:
+                                    _reported ? Colors.redAccent : Colors.white,
+                                size: 20,
+                              ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                  ],
                   GestureDetector(
                     onTap: _leave,
                     child: Container(
@@ -2031,10 +2300,27 @@ class _LiveCommentStreamState extends State<_LiveCommentStream> {
   @override
   void initState() {
     super.initState();
-    _sub = FirebaseFirestore.instance
-        .collection('liveStreams')
-        .doc(widget.hostId)
+    unawaited(_listen());
+  }
+
+  // 5 Dec 2026 (Ko: every new live showed the comments of the OLD live -
+  // they all live under the same liveStreams/{hostId}/comments): only
+  // comments written since THIS live started.
+  Future<void> _listen() async {
+    final DocumentReference<Map<String, dynamic>> liveRef =
+        FirebaseFirestore.instance.collection('liveStreams').doc(widget.hostId);
+    DateTime since = DateTime.now().subtract(const Duration(seconds: 30));
+    try {
+      final doc = await liveRef.get().timeout(const Duration(seconds: 10));
+      final Object? ts = doc.data()?['startedAt'];
+      if (ts is Timestamp) since = ts.toDate();
+    } catch (_) {
+      // Keep "the last 30 s" - better no old comments than old ones.
+    }
+    if (!mounted) return;
+    _sub = liveRef
         .collection('comments')
+        .where('createdAt', isGreaterThanOrEqualTo: Timestamp.fromDate(since))
         .orderBy('createdAt', descending: true)
         .limit(8)
         .snapshots()
