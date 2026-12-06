@@ -117,7 +117,10 @@
 > video (1.6 Mbps / 24 fps, "Weak connection" pill) - see the 5 Dec 23:46
 > entry. 6 Dec 00:30: **ALL Live work RELEASED TO PROD** (APK bn263392353
 > -> livekit-token-worker -> aung-1756e rules) - see the 6 Dec 00:30
-> entry. Next: L4 (admin page for live reports + liveFlags)._
+> entry. 6 Dec 23:47: **Live AI stricter on DEV** (frame every 5 s, first
+> after 1 s; SURE nudity / sexual-minors ends the live at once) - see the
+> 6 Dec 23:47 entry; PROD still on the 15 s version. Next: PROD release
+> of that, then L4 (admin page for live reports + liveFlags)._
 > _Latest small update: 1 Oct 2026 — chat photos/voice notes moved from
 > Cloudinary to Bunny Storage; chat streams built once; note on networks
 > that can't reach Firestore; Messenger-style Sent/Delivered/Seen and
@@ -3422,6 +3425,25 @@ OK). Play Console: Terms URL =
 > room the picture is black (auto light can only lift a dim room).
 > Until L4 exists, Ko reviews `liveReports` / `liveFlags` and edits
 > `moderationStrikes` (liveBanUntil / liveBanReason) in the Console._
+>
+> _6 Dec 2026 (23:47) - **Live AI stricter, on DEV** (Ko: "can the AI
+> remove nudity / sexual on Live now?" - mostly, not 100%; asked for
+> A + B + C). App (`live_screen.dart`): `_frameEvery` 15 s -> **5 s**,
+> first frame check **1 s** after going live (was 3 s). Worker
+> (`handleLiveFrame`): now calls `modImageResult` + `modImageVerdictOf`
+> itself to see the scores; **severe** = `categories['sexual/minors']`
+> or `category_scores.sexual >= LIVE_SEVERE_SEXUAL_SCORE (0.8)` -> ends
+> the live AT ONCE (no warning; liveEndForSafety source 'ai_severe').
+> 0.4-0.8 still warns first and ends on a 2nd hit within 60 s (now ~5 s
+> later). Test hook: `LIVE_AI_TEST_UID` (= nudity) + `LIVE_AI_TEST_SEVERE
+> = 1` (= sure). 5c "Duration(seconds: 5)" (-SimpleMatch) /
+> "LIVE_SEVERE_SEXUAL_SCORE" True. Ko tested on DEV: severe -> ended at
+> once with no warning; non-severe -> red warning then ended ~5 s later;
+> after removing the variables + ban, a normal clothed live had no
+> warning. Costs: host uploads a ~100 KB frame every 5 s (more data);
+> OpenAI moderation free; ~720 D1 writes per live hour. Either release
+> order is safe (old app + new Worker = 15 s frames; new app + old
+> Worker = 5 s frames, no severe rule)._
 >
 >
 > _Last checked against the code: 27 Sep 2026 (commit `5955a16`) — fixed

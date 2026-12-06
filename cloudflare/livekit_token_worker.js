@@ -6283,6 +6283,11 @@ const LIVE_FRAME_MAX_B64 = 700 * 1024;
 const LIVE_FLAG_WINDOW_MS = 60 * 1000;
 const LIVE_AI_BAN_MS = 24 * 60 * 60 * 1000;
 const LIVE_SILENT_MS = 3 * 60 * 1000;
+// 6 Dec 2026: the app now sends a frame every ~5 s (was 15 s). A frame the
+// AI is SURE about (sexual score >= LIVE_SEVERE_SEXUAL_SCORE) or any
+// sexual/minors flag ends the live AT ONCE - no warning first. Lower
+// scores (>= MOD_IMG_SEXUAL_SCORE) still warn first, end on a 2nd hit.
+const LIVE_SEVERE_SEXUAL_SCORE = 0.8;
 const LIVE_WARNING_MESSAGE =
   "Fly's AI noticed something that may break the Live Guidelines (nudity or sexual content). Please fix it now - if it's seen again, your live will end.";
 const LIVE_ENDED_MESSAGE =
@@ -6311,11 +6316,22 @@ async function handleLiveFrame(body, env, caller) {
   }
   if (!env.OPENAI_API_KEY) return jsonResponse({ ok: true, checked: false });
 
-  let verdict = await modImageVerdict(b64, env);
+  const mime = modImageMime(b64);
+  const result = await modImageResult(`data:${mime};base64,${b64}`, env);
+  let verdict = modImageVerdictOf(result);
+  const cats = (result && result.categories) || {};
+  const scores = (result && result.category_scores) || {};
+  let severe = cats['sexual/minors'] === true ||
+    (scores.sexual || 0) >= LIVE_SEVERE_SEXUAL_SCORE;
+  if (severe) verdict = 'nudity';
   // TEST ONLY (DEV): Worker variable LIVE_AI_TEST_UID = a test account's
   // uid -> every frame of THAT account counts as nudity, to see the
-  // warning + the auto-end without real nudity. Delete the variable after.
-  if (env.LIVE_AI_TEST_UID && env.LIVE_AI_TEST_UID === uid) verdict = 'nudity';
+  // warning + the auto-end without real nudity. LIVE_AI_TEST_SEVERE = 1
+  // as well -> counted as SURE (ends at once). Delete both after.
+  if (env.LIVE_AI_TEST_UID && env.LIVE_AI_TEST_UID === uid) {
+    verdict = 'nudity';
+    if (String(env.LIVE_AI_TEST_SEVERE || '') === '1') severe = true;
+  }
   if (verdict === undefined) return jsonResponse({ ok: true, checked: false });
   if (verdict !== 'nudity') {
     if (verdict) console.log('live-frame:', verdict, uid);
@@ -6329,9 +6345,9 @@ async function handleLiveFrame(body, env, caller) {
         'UPDATE live_frames SET flag_at = ?2 WHERE uid = ?1').bind(uid, ms).run();
     } catch (_) {}
   };
-  if (lastFlag && now - lastFlag <= LIVE_FLAG_WINDOW_MS) {
+  if (severe || (lastFlag && now - lastFlag <= LIVE_FLAG_WINDOW_MS)) {
     try {
-      await liveEndForSafety(env, uid, 'nudity', 'ai');
+      await liveEndForSafety(env, uid, 'nudity', severe ? 'ai_severe' : 'ai');
     } catch (err) {
       console.log('live-frame: end failed', err.message);
     }

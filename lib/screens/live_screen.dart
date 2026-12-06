@@ -89,7 +89,9 @@ class _GoLiveScreenState extends State<GoLiveScreen> {
   // to the Worker's AI check (POST /live-frame). The Worker answers ok /
   // warning (fix it now) / ended (2nd nudity frame within 60 s - the live
   // is over and going live is off for 24 h). Frames are not stored.
-  static const Duration _frameEvery = Duration(seconds: 15);
+  // 6 Dec 2026 (Ko: catch more): 15 s -> 5 s between AI checks, and the
+  // first check 1 s after going live (was 3 s).
+  static const Duration _frameEvery = Duration(seconds: 5);
 
   // 5 Dec 2026 (Live safety L1): raise this when the Live Guidelines change
   // so every host agrees to the new ones once.
@@ -350,8 +352,8 @@ class _GoLiveScreenState extends State<GoLiveScreen> {
 
   void _startFrameChecks() {
     _frameTimer?.cancel();
-    // First check soon after going live, then every 15 s.
-    Timer(const Duration(seconds: 3), _checkFrame);
+    // First check right after going live, then every 5 s.
+    Timer(const Duration(seconds: 1), _checkFrame);
     _frameTimer = Timer.periodic(_frameEvery, (_) => _checkFrame());
   }
 
@@ -401,7 +403,7 @@ class _GoLiveScreenState extends State<GoLiveScreen> {
         _showSafetyWarning(message);
       }
     } catch (_) {
-      // One missed frame is fine - the next one comes in 15 s.
+      // One missed frame is fine - the next one comes in 5 s.
     } finally {
       _frameBusy = false;
     }
