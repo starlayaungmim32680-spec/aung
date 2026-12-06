@@ -115,7 +115,9 @@
 > different viewers report nudity / child safety within 5 min -> live
 > ends + 24 h pause) + old comments no longer show in a new live + 4G
 > video (1.6 Mbps / 24 fps, "Weak connection" pill) - see the 5 Dec 23:46
-> entry. Next: L4 (admin page for live reports), then all Live to PROD._
+> entry. 6 Dec 00:30: **ALL Live work RELEASED TO PROD** (APK bn263392353
+> -> livekit-token-worker -> aung-1756e rules) - see the 6 Dec 00:30
+> entry. Next: L4 (admin page for live reports + liveFlags)._
 > _Latest small update: 1 Oct 2026 — chat photos/voice notes moved from
 > Cloudinary to Bunny Storage; chat streams built once; note on networks
 > that can't reach Firestore; Messenger-style Sent/Delivered/Seen and
@@ -3403,6 +3405,23 @@ OK). Play Console: Terms URL =
 > "Weak connection" (host, own link poor/lost) / "Host's connection is
 > weak" or "Your connection is weak" (viewer). Test with the viewer on
 > its OWN network. Ko tested all - OK._
+>
+> _6 Dec 2026 (00:30, confirmed 22:15) - **PROD release of all Live work**
+> (L5 ban check, L-AI frame checks + silent-live cron, L1 Guidelines + 18+,
+> L2 + L3 reports, Live beauty, 1.6 Mbps / 24 fps video + weak-connection
+> pill, own-live comments, Live UI fixes) from commit `8f975c8`, in the
+> required order: (1) PROD APK `app-prod-release.apk` bn **263392353**
+> (5c "Report this live" / "maxBitrate: 1600" True), installed + a live
+> tested (Guidelines sheet, live OK); (2) `livekit_token_worker.js` pasted
+> + deployed to **livekit-token-worker**, no LIVE_AI_TEST_UID /
+> LIVE_REPORT_END_AT variables, cron "Every 5 minutes" present; (3)
+> `firestore.rules` (liveBanned) published to **aung-1756e**. Ko checked:
+> a PROD live stays on past 3 min (frames reach the Worker), the viewer
+> sees ⚑. NOTE: anyone on an OLD prod APK now has lives ended after 3 min
+> by the cron (`no_safety_check`) - they must update. In a pitch-dark
+> room the picture is black (auto light can only lift a dim room).
+> Until L4 exists, Ko reviews `liveReports` / `liveFlags` and edits
+> `moderationStrikes` (liveBanUntil / liveBanReason) in the Console._
 >
 >
 > _Last checked against the code: 27 Sep 2026 (commit `5955a16`) — fixed
