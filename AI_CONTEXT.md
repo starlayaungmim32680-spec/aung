@@ -121,9 +121,11 @@
 > after 1 s; SURE nudity / sexual-minors ends the live at once) - see the
 > 6 Dec 23:47 entry; **on PROD 7 Dec 2026** (APK bn263402358 +
 > livekit-token-worker). 8 Dec 00:11: **L4 FIXED on DEV** (📡 Live tab on
-> /admin, Worker only) - see the 8 Dec 00:11 entry. Next: L4 to PROD
-> (prod Worker only), then pre-launch cleanup (see To-do), then Photo
-> posts (ideas in Future ideas)._
+> /admin, Worker only) - see the 8 Dec 00:11 entry; **on PROD 8 Dec
+> 00:16** (livekit-token-worker deployed, PROD /admin shows 📡 Live 0).
+> **Live safety L1-L5 + L-AI all DONE on DEV + PROD.** Next: pre-launch
+> cleanup (see To-do: old Cloudinary posts, `/upload-image` AI re-check,
+> Play prep), then Photo posts (ideas in Future ideas)._
 > _Latest small update: 1 Oct 2026 — chat photos/voice notes moved from
 > Cloudinary to Bunny Storage; chat streams built once; note on networks
 > that can't reach Firestore; Messenger-style Sent/Delivered/Seen and
@@ -5442,7 +5444,7 @@ Order: L5 -> L-AI -> L1 -> L2/L3/L4 -> (L6).**
   L3. **FIXED on DEV 5 Dec 2026 (23:46 entry).** 3 different people
       report "Nudity / sexual" (or child safety) within ~5 min -> the
       Worker ends the live + liveBanUntil 24 h (L4: Ko can extend).
-  L4. **FIXED on DEV 8 Dec 2026 (00:11 entry).** Admin page for live
+  L4. **FIXED on DEV + PROD 8 Dec 2026 (00:11 entry).** Admin page for live
       reports: End live / Live ban 1 d, 7 d, forever / Close account /
       Dismiss / Lift ban.
   L6. (maybe) Account at least 7 days old to go live.
