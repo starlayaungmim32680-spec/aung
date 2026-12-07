@@ -123,9 +123,11 @@
 > livekit-token-worker). 8 Dec 00:11: **L4 FIXED on DEV** (📡 Live tab on
 > /admin, Worker only) - see the 8 Dec 00:11 entry; **on PROD 8 Dec
 > 00:16** (livekit-token-worker deployed, PROD /admin shows 📡 Live 0).
-> **Live safety L1-L5 + L-AI all DONE on DEV + PROD.** Next: pre-launch
-> cleanup (see To-do: old Cloudinary posts, `/upload-image` AI re-check,
-> Play prep), then Photo posts (ideas in Future ideas)._
+> **Live safety L1-L5 + L-AI all DONE on DEV + PROD.** 8 Dec 00:29:
+> **server AI check on `/upload-image` FIXED on DEV** - see the 8 Dec
+> 00:29 entry (old Cloudinary videos were already hidden on 1 Dec - not
+> a to-do). Next: that to PROD (prod Worker only), then Play prep, then
+> Photo posts (ideas in Future ideas)._
 > _Latest small update: 1 Oct 2026 — chat photos/voice notes moved from
 > Cloudinary to Bunny Storage; chat streams built once; note on networks
 > that can't reach Firestore; Messenger-style Sent/Delivered/Seen and
@@ -3487,6 +3489,23 @@ OK). Play Console: Terms URL =
 > to undo an admin ban with nothing open, delete liveBanUntil /
 > liveBanReason in the Console._
 >
+> _8 Dec 2026 (00:29) - **Server AI check for pictures on `/upload-image`,
+> on DEV** (Worker only; no APK, no rules). After the Bunny Storage PUT,
+> files ending .jpg / .jpeg / .png / .webp (profile photos, story images,
+> chat photos - NOT voice notes) are checked with `modImageResult` on
+> `https://{BUNNY_IMAGES_CDN_HOSTNAME or
+> fly-images-aungdev756617.b-cdn.net}/{fileName}` (OpenAI downloads it -
+> no base64 in the Worker, free-plan CPU) + `modImageVerdictOf`. Refused
+> (nudity / violence / self_harm) -> DELETE the file from Bunny Storage +
+> 422 `{error: 'image_refused', reason, message}`; no AI answer -> kept
+> (fail open). Test hook `UPLOAD_IMAGE_TEST_UID` (that uid's pictures are
+> refused). Ko tested on DEV: a normal photo uploads; with the test
+> variable the profile photo save failed with image_refused. The app
+> shows the raw text ("Save failed: Exception: Image upload failed:
+> {...}") - normal apps check pictures before upload, so only a changed
+> app hits it; a friendly app message can come later. Note: a refused
+> file may stay in the CDN cache for a while, but nobody gets its URL._
+>
 >
 > _Last checked against the code: 27 Sep 2026 (commit `5955a16`) — fixed
 > the nav-bar description, package list and feature list, and added Sky
@@ -5628,8 +5647,8 @@ firebase_hosting assetlinks.json (redeploy) + Worker ANDROID_SHA256_EXTRA.
     at the top; prod done 23 Oct). Also still to do: shut down the
     fly-moderation service in the Render dashboard (nothing calls it).
     Server-side video re-check: **done 25 Oct 2026** (dev + prod, see the
-    note at the top). Still open: re-check story/profile images on the
-    Worker's `/upload-image`. **Launch order agreed with Ko (25 Oct):**
+    note at the top). Re-check story/profile/chat images on the
+    Worker's `/upload-image`: **done on DEV 8 Dec 2026 (00:29 entry)**. **Launch order agreed with Ko (25 Oct):**
     Store blockers first - (1) server-side video re-check DONE, (2) the
     two Worker security holes (`/token` any room, `/call-push` callerId)
     DONE 25 Oct, **(3) Report system DONE (steps 1 + 2 + 3 on dev 26-27 Oct, on prod

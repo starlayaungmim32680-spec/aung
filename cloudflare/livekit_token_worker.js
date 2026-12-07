@@ -1325,6 +1325,10 @@ async function firestoreFindByField(env, accessToken, collection, field, value) 
 // (never story videos - those still go through /upload-video/Bunny
 // Stream, since they need the same HLS/adaptive-quality treatment as
 // feed videos).
+// 8 Dec 2026: pictures (not voice notes) are AI-checked after the upload.
+const UPLOAD_IMAGE_CHECK_RE = /\.(jpe?g|png|webp)$/i;
+const UPLOAD_IMAGE_CDN_DEFAULT = 'fly-images-aungdev756617.b-cdn.net';
+
 async function handleUploadImage(request, env, caller) {
   if (!env.BUNNY_STORAGE_ZONE || !env.BUNNY_STORAGE_PASSWORD) {
     return new Response('Bunny Storage is not configured on this Worker', {
@@ -1371,6 +1375,38 @@ async function handleUploadImage(request, env, caller) {
       return new Response(`Bunny Storage upload failed: ${uploadText}`, {
         status: 502,
       });
+    }
+
+    // 8 Dec 2026 (pre-launch): the SERVER checks every picture too (profile
+    // photos, story images, chat photos) - the app checks before upload,
+    // but a changed app could skip that. OpenAI downloads the file from the
+    // images CDN itself (no base64 work here - the free plan's CPU limit).
+    // Refused (nudity / sexual, graphic violence, self-harm) -> the file is
+    // deleted again and the app gets 422 (it never learns the URL). No AI
+    // answer (busy / down) -> kept (fail open, like videos).
+    if (env.OPENAI_API_KEY && UPLOAD_IMAGE_CHECK_RE.test(fileName)) {
+      const host = env.BUNNY_IMAGES_CDN_HOSTNAME || UPLOAD_IMAGE_CDN_DEFAULT;
+      let verdict = modImageVerdictOf(
+        await modImageResult(`https://${host}/${fileName}`, env));
+      // TEST ONLY: Worker variable UPLOAD_IMAGE_TEST_UID = a test account's
+      // uid -> every picture of THAT account is refused. Delete it after.
+      if (env.UPLOAD_IMAGE_TEST_UID && caller && caller.uid === env.UPLOAD_IMAGE_TEST_UID) {
+        verdict = 'nudity';
+      }
+      if (verdict) {
+        console.log('upload-image: refused', verdict, caller && caller.uid);
+        try {
+          await fetch(
+            `https://sg.storage.bunnycdn.com/${env.BUNNY_STORAGE_ZONE}/${fileName}`,
+            { method: 'DELETE', headers: { AccessKey: env.BUNNY_STORAGE_PASSWORD } },
+          );
+        } catch (_) {}
+        return jsonResponse({
+          error: 'image_refused',
+          reason: verdict,
+          message: "This picture can't be posted because it may break Fly's Community Guidelines.",
+        }, 422);
+      }
     }
 
     return new Response(JSON.stringify({ fileName }), {
