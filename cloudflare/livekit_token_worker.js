@@ -5666,6 +5666,12 @@ async function handleAdminApi(request, env) {
   }
   try {
     if (body.action === 'queue') return jsonResponse(await adminQueue(env));
+    // 7 Dec 2026 (Live safety L4): the Live tab.
+    if (body.action === 'lives') return jsonResponse(await adminLiveQueue(env));
+    if (body.action === 'live-decide') {
+      return adminLiveDecide(env, String(body.hostId || ''),
+        String(body.decision || ''), body.minorConfirmed === true);
+    }
     if (body.action === 'restore' || body.action === 'remove') {
       const key = String(body.key || '');
       if (!ADMIN_KEY_RE.test(key)) return jsonResponse({ error: 'bad key' }, 400);
@@ -6236,6 +6242,9 @@ async function liveHostRefusal(env, uid) {
         message = "Going live is turned off for your account because of Fly's Community Guidelines.";
       } else if (liveOnly && liveBanReason === 'nudity') {
         message = `Going live is paused until ${day} because Fly's AI found nudity or sexual content in your last live.`;
+      } else if (liveOnly && liveBanReason === 'admin') {
+        // 7 Dec 2026 (L4): Ko turned Live off from the admin page.
+        message = `Going live is turned off until ${day} after a review by the Fly team.`;
       } else if (liveOnly && liveBanReason === 'reported') {
         // 5 Dec 2026 (L3): ended by viewers' reports.
         message = `Going live is paused until ${day} because several viewers reported your last live for breaking the Live Guidelines.`;
@@ -6403,6 +6412,218 @@ async function liveKitDeleteRoom(env, room) {
   } catch (err) {
     console.log('livekit DeleteRoom failed', err.message);
   }
+}
+
+// ---- Live safety L4 (7 Dec 2026): Ko's Live tab on /admin ----
+// action 'lives': one case per HOST with something open - liveFlags
+// (state 'open': the AI or viewers' reports ended a live) and liveReports
+// (status 'pending': every viewer report, counted or not). Shows who, why,
+// whether they are live NOW and any Live ban.
+// action 'live-decide' {hostId, decision}:
+//   dismiss     - nothing wrong: flags 'dismissed', reports 'rejected'
+//                 (counted reporters rejected +1). An auto 24 h ban stays.
+//   lift        - dismiss + remove liveBanUntil (the AI / reports were wrong)
+//   end         - end the live now (if live), no ban
+//   ban1 / ban7 - Live off 1 / 7 days (liveBanReason 'admin') + end
+//   ban_forever - Live off for good + end
+//   close       - CHILD SAFETY only, needs minorConfirmed: account closed
+//                 for good (closeAccountForGood) + end
+// Every decision except dismiss / lift marks flags 'actioned' and reports
+// 'accepted' (counted reporters accepted +1), tells the host with a "Fly"
+// note for a ban / lift, and leaves moderationActions/live~{host}~{ms}.
+const LIVE_ADMIN_DECISIONS = new Set(
+  ['dismiss', 'lift', 'end', 'ban1', 'ban7', 'ban_forever', 'close']);
+
+async function adminLiveQueue(env) {
+  const dbToken = await getGoogleAccessToken(env, DATASTORE_SCOPE);
+  const [flags, reps] = await Promise.all([
+    firestoreQueryEq(env, dbToken, 'liveFlags', 'state', 'open', 100),
+    firestoreQueryEq(env, dbToken, 'liveReports', 'status', 'pending', 300),
+  ]);
+  const cases = new Map();
+  const caseOf = (h) => {
+    if (!cases.has(h)) {
+      cases.set(h, { hostId: h, flags: [], reasons: {}, reports: 0, counted: 0, lastAt: 0 });
+    }
+    return cases.get(h);
+  };
+  for (const f of flags) {
+    const h = stringField(f.fields, 'hostId');
+    if (!isSafeUid(h)) continue;
+    const c = caseOf(h);
+    const at = fsTimestampMs(f.fields, 'createdAt') || 0;
+    c.flags.push({
+      reason: stringField(f.fields, 'reason'),
+      source: stringField(f.fields, 'source'),
+      at,
+    });
+    c.lastAt = Math.max(c.lastAt, at);
+  }
+  for (const r of reps) {
+    const h = stringField(r.fields, 'hostId');
+    if (!isSafeUid(h)) continue;
+    const c = caseOf(h);
+    const reason = stringField(r.fields, 'reason') || 'other';
+    c.reasons[reason] = (c.reasons[reason] || 0) + 1;
+    c.reports++;
+    if (fsBool(r.fields, 'counted')) c.counted++;
+    c.lastAt = Math.max(c.lastAt, fsTimestampMs(r.fields, 'createdAt') || 0);
+  }
+  const all = [...cases.values()];
+  const shown = all.slice(0, 60);
+  const paths = [];
+  for (const c of shown) {
+    paths.push(`users/${c.hostId}`, `moderationStrikes/${c.hostId}`, `liveStreams/${c.hostId}`);
+  }
+  const docs = await firestoreBatchGet(env, dbToken, paths);
+  const now = Date.now();
+  const items = shown.map((c) => {
+    const user = docs[`users/${c.hostId}`];
+    const strikes = docs[`moderationStrikes/${c.hostId}`];
+    const live = docs[`liveStreams/${c.hostId}`];
+    const liveBanUntil = fsTimestampMs(strikes, 'liveBanUntil') || 0;
+    return {
+      ...c,
+      name: stringField(user, 'displayName') || '(no name)',
+      photo: stringField(user, 'photoUrl'),
+      liveNow: !!live && stringField(live, 'status') === 'live',
+      liveTitle: stringField(live, 'title'),
+      liveBanUntil: liveBanUntil > now ? liveBanUntil : 0,
+      liveBanForever: liveBanUntil >= BAN_FOREVER_MS,
+      liveBanReason: stringField(strikes, 'liveBanReason'),
+      strikes: fsInt(strikes, 'strikes'),
+      closed: fsBool(user, 'accountClosed') || fsBool(strikes, 'accountBanned'),
+      severe: c.flags.some((f) => f.source === 'ai_severe') ||
+        (c.reasons.child_safety || 0) > 0,
+    };
+  });
+  // Live now first, then severe, then the newest.
+  items.sort((a, b) =>
+    (Number(b.liveNow) - Number(a.liveNow)) ||
+    (Number(b.severe) - Number(a.severe)) ||
+    (b.lastAt - a.lastAt));
+  return {
+    project: env.FIREBASE_PROJECT_ID || '',
+    reasonLabels: ADMIN_REASON_LABELS,
+    items,
+    more: Math.max(0, all.length - shown.length),
+  };
+}
+
+async function adminLiveDecide(env, hostId, decision, minorConfirmed) {
+  if (!isSafeUid(hostId)) return jsonResponse({ error: 'bad host' }, 400);
+  if (!LIVE_ADMIN_DECISIONS.has(decision)) {
+    return jsonResponse({ error: 'bad decision' }, 400);
+  }
+  if (decision === 'close' && !minorConfirmed) {
+    return jsonResponse({ error: 'confirm_minor' }, 400);
+  }
+  const dbToken = await getGoogleAccessToken(env, DATASTORE_SCOPE);
+  const [flags, reps, live] = await Promise.all([
+    firestoreQueryEq(env, dbToken, 'liveFlags', 'hostId', hostId, 200),
+    firestoreQueryEq(env, dbToken, 'liveReports', 'hostId', hostId, 300),
+    firestoreGetFields(env, dbToken, `liveStreams/${hostId}`),
+  ]);
+  const now = new Date();
+  const nowMs = now.getTime();
+  const openFlags = flags.filter((f) => stringField(f.fields, 'state') === 'open');
+  const pending = reps.filter((r) => stringField(r.fields, 'status') === 'pending');
+  const accepted = decision !== 'dismiss' && decision !== 'lift';
+  const isLive = !!live && stringField(live, 'status') === 'live';
+  const endIt = accepted && isLive;
+  const writes = [];
+
+  if (endIt) {
+    writes.push(fsUpdateWrite(env, `liveStreams/${hostId}`, {
+      status: 'ended', endedAt: now, endedBy: 'admin', endedReason: decision,
+    }));
+  }
+  const banUntilMs = {
+    ban1: nowMs + DAY_MS,
+    ban7: nowMs + 7 * DAY_MS,
+    ban_forever: BAN_FOREVER_MS,
+    close: BAN_FOREVER_MS,
+  }[decision];
+  if (banUntilMs) {
+    const fields = {
+      userId: hostId,
+      liveBanUntil: new Date(banUntilMs),
+      liveBanReason: decision === 'close' ? 'child_safety' : 'admin',
+      updatedAt: now,
+    };
+    if (decision === 'close') {
+      fields.accountBanned = true;
+      fields.bannedAt = now;
+      fields.bannedReason = 'child_safety';
+      fields.bannedTargetPath = `liveStreams/${hostId}`;
+    }
+    writes.push(fsUpdateWrite(env, `moderationStrikes/${hostId}`, fields));
+  }
+  if (decision === 'lift') {
+    writes.push(fsUpdateWrite(env, `moderationStrikes/${hostId}`,
+      { updatedAt: now }, ['liveBanUntil', 'liveBanReason']));
+  }
+  for (const f of openFlags) {
+    writes.push(fsUpdateWrite(env, `liveFlags/${f.id}`, {
+      state: accepted ? 'actioned' : 'dismissed', decision, decidedAt: now,
+    }));
+  }
+  const reporters = new Set();
+  for (const r of pending) {
+    writes.push(fsUpdateWrite(env, `liveReports/${r.id}`, {
+      status: accepted ? 'accepted' : 'rejected', decision, decidedAt: now,
+    }));
+    const who = stringField(r.fields, 'reporterId');
+    if (fsBool(r.fields, 'counted') && isSafeUid(who)) reporters.add(who);
+  }
+  for (const uid of reporters) {
+    writes.push(fsIncrementWrite(env, `reporterStanding/${uid}`,
+      { updatedAt: now }, accepted ? 'accepted' : 'rejected'));
+  }
+  const noteText = {
+    ban1: 'A person from the Fly team reviewed your live. Going live is turned off for 1 day because it broke the Live Guidelines.',
+    ban7: 'A person from the Fly team reviewed your live. Going live is turned off for 7 days because it broke the Live Guidelines.',
+    ban_forever: 'A person from the Fly team reviewed your live. Going live is turned off for your account because it broke the Live Guidelines.',
+    lift: 'Good news! A person from the Fly team reviewed your live and you can go live again.',
+  }[decision];
+  if (noteText) {
+    writes.push(fsUpdateWrite(env, `users/${hostId}/notifications/mod~live~${nowMs}`, {
+      type: 'moderation',
+      fromId: 'fly',
+      fromName: 'Fly',
+      fromPhoto: '',
+      postId: '',
+      action: decision === 'lift' ? 'restored' : 'live_banned',
+      reason: 'live',
+      text: noteText,
+      seen: false,
+      createdAt: now,
+    }));
+  }
+  writes.push(fsUpdateWrite(env, `moderationActions/live~${hostId}~${nowMs}`, {
+    kind: 'live',
+    source: 'admin',
+    action: decision,
+    userId: hostId,
+    flags: openFlags.length,
+    reports: pending.length,
+    endedLive: endIt,
+    createdAt: now,
+  }));
+  await firestoreCommit(env, dbToken, writes);
+  if (endIt) await liveKitDeleteRoom(env, `live_${hostId}`);
+
+  let closed = null;
+  if (decision === 'close') {
+    closed = await closeAccountForGood(env, dbToken, hostId, '', now);
+  }
+  return jsonResponse({
+    ok: true,
+    decision,
+    ended: endIt,
+    loginDisabled: closed ? closed.loginDisabled : undefined,
+    hiddenPosts: closed ? closed.hiddenPosts : undefined,
+  });
 }
 
 // ---- Live safety L2 + L3 (5 Dec 2026) ----
@@ -7866,6 +8087,13 @@ main{max-width:760px;margin:0 auto;padding:14px 16px 80px}
 .act.ok{background:rgba(36,209,126,.16);color:var(--green);border:1px solid rgba(36,209,126,.35)}
 .act.rm{background:rgba(255,71,87,.14);color:#ff7a86;border:1px solid rgba(255,71,87,.35)}
 .act.clear{background:var(--card2);color:var(--muted)}
+/* 7 Dec 2026 (L4): Live tab */
+.actions.wrap{flex-wrap:wrap}
+.actions.wrap .act{flex:1 1 30%;font-size:13px;padding:10px 8px}
+.act.warn{background:rgba(255,159,28,.14);color:var(--orange);border:1px solid rgba(255,159,28,.35)}
+.b-live{background:rgba(255,71,87,.9);color:#fff}
+.flag-row{font-size:13px;color:#ddd6ea;margin:3px 0}
+.flag-row small{color:var(--dim)}
 
 /* Empty / error */
 .empty-state{text-align:center;padding:70px 20px;color:var(--muted)}
@@ -7948,6 +8176,7 @@ main{max-width:760px;margin:0 auto;padding:14px 16px 80px}
   try { token = sessionStorage.getItem(KEY) || ''; } catch (e) {}
   var data = null;
   var filter = 'all';
+  var liveData = null; // 7 Dec 2026 (L4): the Live tab
 
   function $(id) { return document.getElementById(id); }
   function el(tag, cls, text) {
@@ -8020,7 +8249,22 @@ main{max-width:760px;margin:0 auto;padding:14px 16px 80px}
     $('app').classList.add('hide');
     $('login').classList.remove('hide');
   });
-  $('refresh').addEventListener('click', function () { buzz(); load(false); });
+  $('refresh').addEventListener('click', function () {
+    buzz();
+    if (filter === 'live') loadLive(false); else load(false);
+  });
+
+  // 7 Dec 2026 (L4): Live cases (quiet = only fill the chip count).
+  function loadLive(quiet) {
+    if (!quiet) $('refresh').classList.add('spin');
+    return api({ action: 'lives' }).then(function (j) {
+      liveData = j;
+      if (data) render();
+    }).catch(function (e) {
+      if (e.code === 401) { $('lock').click(); return; }
+      if (!quiet) toast('😵 Could not load lives: ' + e.message);
+    }).then(function () { $('refresh').classList.remove('spin'); });
+  }
 
   function load(fromLogin) {
     $('refresh').classList.add('spin');
@@ -8034,6 +8278,7 @@ main{max-width:760px;margin:0 auto;padding:14px 16px 80px}
       $('proj').title = j.project || '';
       $('proj').className = 'proj' + (dev ? ' dev' : '');
       render();
+      loadLive(true);
     }).catch(function (e) {
       if (e.code === 401) {
         try { sessionStorage.removeItem(KEY); } catch (x) {}
@@ -8063,14 +8308,18 @@ main{max-width:760px;margin:0 auto;padding:14px 16px 80px}
       ['appeal', '🙋 Appeals', items.filter(function (i) { return i.appealed; }).length],
       ['high', '🚨 High', items.filter(function (i) { return i.priority === 'high'; }).length],
       ['post', '🎬 Videos', items.filter(function (i) { return i.type === 'post'; }).length],
-      ['comment', '💬 Comments', items.filter(function (i) { return i.type === 'comment'; }).length]
+      ['comment', '💬 Comments', items.filter(function (i) { return i.type === 'comment'; }).length],
+      ['live', '📡 Live', liveData ? liveData.items.length : '…']
     ];
     var box = $('chips');
     box.textContent = '';
     defs.forEach(function (d) {
       var c = el('button', 'chip' + (filter === d[0] ? ' on' : ''), d[1]);
       c.appendChild(el('b', null, d[2]));
-      c.addEventListener('click', function () { buzz(); filter = d[0]; render(); });
+      c.addEventListener('click', function () {
+        buzz(); filter = d[0]; render();
+        if (d[0] === 'live' && !liveData) loadLive(false);
+      });
       box.appendChild(c);
     });
   }
@@ -8078,6 +8327,7 @@ main{max-width:760px;margin:0 auto;padding:14px 16px 80px}
     renderChips();
     var list = $('list');
     list.textContent = '';
+    if (filter === 'live') { renderLive(list); return; }
     var shown = data.items.filter(matches);
     if (!shown.length) {
       var e = el('div', 'empty-state');
@@ -8200,6 +8450,172 @@ main{max-width:760px;margin:0 auto;padding:14px 16px 80px}
     b.appendChild(acts);
     c.appendChild(b);
     return c;
+  }
+
+  // ---- Live tab (7 Dec 2026, L4) ----
+  function renderLive(list) {
+    if (!liveData) { list.appendChild(el('div', 'note', 'Loading lives...')); return; }
+    if (!liveData.items.length) {
+      var e = el('div', 'empty-state');
+      e.appendChild(el('div', 'big', '📡'));
+      e.appendChild(el('h2', null, 'No live cases'));
+      e.appendChild(el('div', null, 'No AI stops and no viewer reports are waiting.'));
+      list.appendChild(e);
+      return;
+    }
+    liveData.items.forEach(function (it, i) {
+      var c = liveCard(it);
+      c.style.animationDelay = Math.min(i, 8) * 40 + 'ms';
+      list.appendChild(c);
+    });
+    if (liveData.more) list.appendChild(el('div', 'note', '+' + liveData.more + ' more - decide these first, then refresh.'));
+  }
+
+  function flagText(f) {
+    if (f.source === 'ai_severe') return '🤖 AI ended a live AT ONCE (sure: nudity / sexual)';
+    if (f.source === 'ai') return '🤖 AI ended a live after a warning (nudity / sexual)';
+    if (f.source === 'reports') return '👥 Viewers reports ended a live';
+    return '⚠️ Live ended (' + (f.source || '?') + ')';
+  }
+
+  function liveCard(it) {
+    var c = el('div', 'card' + (it.severe ? ' high' : ''));
+    var b = el('div', 'body');
+    var badges = el('div', 'badges');
+    if (it.liveNow) badges.appendChild(el('span', 'badge b-live', '● Live now'));
+    if (it.severe) badges.appendChild(el('span', 'badge b-high', 'Severe'));
+    if (it.closed) badges.appendChild(el('span', 'badge b-gone', 'Account closed'));
+    else if (it.liveBanUntil) {
+      badges.appendChild(el('span', 'badge b-hidden',
+        it.liveBanForever ? 'Live off for good' : 'Live off until ' + dayText(it.liveBanUntil)));
+    }
+    if (it.reports) {
+      badges.appendChild(el('span', 'badge b-type',
+        it.reports + ' report' + (it.reports > 1 ? 's' : '') + ' (' + it.counted + ' counted)'));
+    }
+    b.appendChild(badges);
+
+    var o = el('div', 'owner');
+    var av = el('img', 'avatar');
+    av.alt = '';
+    av.referrerPolicy = 'no-referrer';
+    if (it.photo && /^https:\/\//.test(it.photo)) av.src = it.photo;
+    av.onerror = function () { av.removeAttribute('src'); };
+    o.appendChild(av);
+    o.appendChild(el('span', 'name', it.name));
+    o.appendChild(el('span', 'strike' + (it.strikes ? '' : ' zero'),
+      it.strikes ? '⚠️ ' + it.strikes + ' strike' + (it.strikes > 1 ? 's' : '') : 'no strikes'));
+    b.appendChild(o);
+    if (it.liveNow && it.liveTitle) b.appendChild(el('p', 'text', '📡 ' + it.liveTitle));
+
+    (it.flags || []).forEach(function (f) {
+      var row = el('div', 'flag-row', flagText(f) + ' ');
+      row.appendChild(el('small', null, ago(f.at)));
+      b.appendChild(row);
+    });
+
+    var keys = Object.keys(it.reasons || {}).sort(function (x, y) { return it.reasons[y] - it.reasons[x]; });
+    if (keys.length) {
+      var rs = el('div', 'reasons');
+      var max = 1;
+      keys.forEach(function (k) { if (it.reasons[k] > max) max = it.reasons[k]; });
+      keys.forEach(function (k) {
+        var row = el('div', 'r-row');
+        row.appendChild(el('span', 'r-label', (liveData.reasonLabels && liveData.reasonLabels[k]) || k));
+        var bar = el('span', 'r-bar');
+        var fill = el('i');
+        fill.style.width = Math.round(it.reasons[k] / max * 100) + '%';
+        bar.appendChild(fill);
+        row.appendChild(bar);
+        row.appendChild(el('span', 'r-n', it.reasons[k]));
+        rs.appendChild(row);
+      });
+      b.appendChild(rs);
+    }
+    b.appendChild(el('div', 'meta', 'last activity ' + ago(it.lastAt) + ' · uid ' + it.hostId));
+
+    var acts = el('div', 'actions wrap');
+    var btns = [];
+    function add(cls, label, decision, ask) {
+      var bt = el('button', 'act ' + cls, label);
+      bt.addEventListener('click', function () {
+        buzz();
+        if (ask) liveConfirm(it, decision, label, function (minor) { liveDecide(it, decision, c, btns, minor); });
+        else liveDecide(it, decision, c, btns, false);
+      });
+      btns.push(bt);
+      acts.appendChild(bt);
+    }
+    if (it.liveNow) add('rm', '⏹ End live', 'end', true);
+    add('ok', '👍 Dismiss', 'dismiss', false);
+    if (it.liveBanUntil && !it.closed) add('ok', '🔓 Lift ban', 'lift', true);
+    add('warn', '⏸ Live off 1 day', 'ban1', true);
+    add('warn', '⏸ Live off 7 days', 'ban7', true);
+    add('rm', '🚫 Live off for good', 'ban_forever', true);
+    if (!it.closed) add('rm', '⛔ Close account', 'close', true);
+    b.appendChild(acts);
+    c.appendChild(b);
+    return c;
+  }
+
+  function liveConfirm(it, decision, label, go) {
+    openSheet(function (sh, close) {
+      sh.appendChild(el('h3', null, label + ' - ' + it.name + '?'));
+      var lines = {
+        end: ['The live ends now and every viewer is taken out.', 'No ban - they can go live again.'],
+        lift: ['Their Live ban is removed now - they can go live again.', 'The AI stops / reports are marked as wrong (dismissed).', 'They get a "good news" note from Fly.'],
+        ban1: ['Going live is turned off for 1 day.', 'If they are live now, it ends.', 'They get a note from Fly.'],
+        ban7: ['Going live is turned off for 7 days.', 'If they are live now, it ends.', 'They get a note from Fly.'],
+        ban_forever: ['Going live is turned off FOR GOOD (videos, chat etc. still work).', 'If they are live now, it ends.', 'They get a note from Fly.'],
+        close: ['⛔ CHILD SAFETY ONLY. The account is closed for good: login off, all videos hidden, stories deleted, out of Search.', 'If they are live now, it ends.']
+      }[decision] || [];
+      var ul = el('ul');
+      lines.forEach(function (l) { ul.appendChild(el('li', null, l)); });
+      sh.appendChild(ul);
+      var minorBox = null;
+      var row = el('div', 'actions');
+      var no = el('button', 'act clear', 'Cancel');
+      var yes = el('button', 'act ' + (decision === 'lift' ? 'ok' : 'rm'), 'Yes');
+      if (decision === 'close') {
+        var wrap = el('label', 'minor');
+        minorBox = el('input');
+        minorBox.type = 'checkbox';
+        wrap.appendChild(minorBox);
+        wrap.appendChild(el('span', null, 'I checked it myself: this really involves a minor (under 18). Close the account for good.'));
+        sh.appendChild(wrap);
+        yes.disabled = true;
+        minorBox.addEventListener('change', function () { yes.disabled = !minorBox.checked; });
+      }
+      no.addEventListener('click', close);
+      yes.addEventListener('click', function () { buzz(); close(); go(!!(minorBox && minorBox.checked)); });
+      row.appendChild(no);
+      row.appendChild(yes);
+      sh.appendChild(row);
+    });
+  }
+
+  function liveDecide(it, decision, cardEl, buttons, minor) {
+    buttons.forEach(function (bt) { bt.disabled = true; });
+    api({ action: 'live-decide', hostId: it.hostId, decision: decision, minorConfirmed: !!minor }).then(function (j) {
+      cardEl.style.maxHeight = cardEl.offsetHeight + 'px';
+      cardEl.classList.add(decision === 'dismiss' || decision === 'lift' ? 'out-ok' : 'out-rm');
+      setTimeout(function () { cardEl.classList.add('gone'); }, 300);
+      setTimeout(function () {
+        liveData.items = liveData.items.filter(function (x) { return x.hostId !== it.hostId; });
+        render();
+      }, 750);
+      var msg = {
+        dismiss: '👍 Dismissed', lift: '🔓 Ban lifted · host told', end: '⏹ Live ended',
+        ban1: '⏸ Live off 1 day · host told', ban7: '⏸ Live off 7 days · host told',
+        ban_forever: '🚫 Live off for good · host told',
+        close: j.loginDisabled ? '⛔ Account closed for good' : '⛔ Closed, but login could NOT be turned off - see the Worker log'
+      }[decision];
+      toast(msg + (j.ended ? ' · live ended' : ''));
+    }).catch(function (e) {
+      buttons.forEach(function (bt) { bt.disabled = false; });
+      if (e.code === 401) { toast('🔒 Please sign in again'); $('lock').click(); return; }
+      toast('😵 Did not work: ' + e.message);
+    });
   }
 
   // ---- Sheets ----

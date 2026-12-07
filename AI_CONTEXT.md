@@ -120,9 +120,10 @@
 > entry. 6 Dec 23:47: **Live AI stricter on DEV** (frame every 5 s, first
 > after 1 s; SURE nudity / sexual-minors ends the live at once) - see the
 > 6 Dec 23:47 entry; **on PROD 7 Dec 2026** (APK bn263402358 +
-> livekit-token-worker). Next: L4 (admin page for live reports +
-> liveFlags), then pre-launch cleanup (see To-do), then Photo posts
-> (ideas in Future ideas)._
+> livekit-token-worker). 8 Dec 00:11: **L4 FIXED on DEV** (📡 Live tab on
+> /admin, Worker only) - see the 8 Dec 00:11 entry. Next: L4 to PROD
+> (prod Worker only), then pre-launch cleanup (see To-do), then Photo
+> posts (ideas in Future ideas)._
 > _Latest small update: 1 Oct 2026 — chat photos/voice notes moved from
 > Cloudinary to Bunny Storage; chat streams built once; note on networks
 > that can't reach Firestore; Messenger-style Sent/Delivered/Seen and
@@ -3453,6 +3454,37 @@ OK). Play Console: Terms URL =
 > variables). Ko tested a normal PROD live - no warning, OK. No rules
 > change._
 >
+> _8 Dec 2026 (00:11) - **Live safety L4 FIXED on DEV** (Worker only -
+> `livekit_token_worker.js`; no APK, no rules). Admin page `/admin` has a
+> new chip **📡 Live** (count filled quietly after login; ↻ reloads the
+> Live list while that chip is on). `POST /admin-api` new actions:
+> `lives` (`adminLiveQueue`: liveFlags state 'open' + liveReports status
+> 'pending', grouped per host; + users / moderationStrikes / liveStreams
+> in one batchGet; sorted live-now, severe (ai_severe or a child_safety
+> report), newest; 60 shown) and `live-decide {hostId, decision,
+> minorConfirmed}` (`adminLiveDecide`): dismiss / lift (dismiss + delete
+> liveBanUntil + liveBanReason, "Good news" note) / end (live only, no
+> ban) / ban1 / ban7 / ban_forever (liveBanUntil +1 d / +7 d /
+> BAN_FOREVER_MS, liveBanReason 'admin', note) / close (child safety
+> only, needs the minor tick: accountBanned + closeAccountForGood).
+> Anything but dismiss / lift ends a live that is on (liveStreams
+> endedBy 'admin' + LiveKit DeleteRoom), marks the host's open liveFlags
+> 'actioned' and pending liveReports 'accepted' (counted reporters
+> accepted +1; dismiss / lift = 'dismissed' / 'rejected', rejected +1),
+> and writes moderationActions/live~{host}~{ms}. Notes go to
+> users/{host}/notifications/mod~live~{ms} (type moderation, action
+> live_banned / restored). `liveHostRefusal` new text for liveBanReason
+> 'admin': "Going live is turned off until {day} after a review by the
+> Fly team." The card shows every open AI / reports stop with its time,
+> report reasons, Live-now / Severe / Live-off badges and the buttons
+> (Lift ban only while a ban is on). Ko tested on DEV: the card
+> (6 AI stops + 1 reports stop), Live off 1 day -> card gone, host got
+> the note and the "after a review by the Fly team" message. Lift ban
+> not tried on a phone yet (the ban had been deleted in the Console
+> first). Limitation: a host only shows up while something is open -
+> to undo an admin ban with nothing open, delete liveBanUntil /
+> liveBanReason in the Console._
+>
 >
 > _Last checked against the code: 27 Sep 2026 (commit `5955a16`) — fixed
 > the nav-bar description, package list and feature list, and added Sky
@@ -5410,8 +5442,9 @@ Order: L5 -> L-AI -> L1 -> L2/L3/L4 -> (L6).**
   L3. **FIXED on DEV 5 Dec 2026 (23:46 entry).** 3 different people
       report "Nudity / sexual" (or child safety) within ~5 min -> the
       Worker ends the live + liveBanUntil 24 h (L4: Ko can extend).
-  L4. Admin page for live reports: End live / Live ban 1 d, 7 d, forever
-      / Close account / Dismiss.
+  L4. **FIXED on DEV 8 Dec 2026 (00:11 entry).** Admin page for live
+      reports: End live / Live ban 1 d, 7 d, forever / Close account /
+      Dismiss / Lift ban.
   L6. (maybe) Account at least 7 days old to go live.
 **Future ideas (Ko, 4-5 Dec 2026 - talked about, NOT planned yet):**
   - **Fly Holo Call** (Ko's dream: the caller appears "in the room", made
