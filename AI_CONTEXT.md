@@ -119,8 +119,10 @@
 > -> livekit-token-worker -> aung-1756e rules) - see the 6 Dec 00:30
 > entry. 6 Dec 23:47: **Live AI stricter on DEV** (frame every 5 s, first
 > after 1 s; SURE nudity / sexual-minors ends the live at once) - see the
-> 6 Dec 23:47 entry; PROD still on the 15 s version. Next: PROD release
-> of that, then L4 (admin page for live reports + liveFlags)._
+> 6 Dec 23:47 entry; **on PROD 7 Dec 2026** (APK bn263402358 +
+> livekit-token-worker). Next: L4 (admin page for live reports +
+> liveFlags), then pre-launch cleanup (see To-do), then Photo posts
+> (ideas in Future ideas)._
 > _Latest small update: 1 Oct 2026 — chat photos/voice notes moved from
 > Cloudinary to Bunny Storage; chat streams built once; note on networks
 > that can't reach Firestore; Messenger-style Sent/Delivered/Seen and
@@ -3445,6 +3447,12 @@ OK). Play Console: Terms URL =
 > order is safe (old app + new Worker = 15 s frames; new app + old
 > Worker = 5 s frames, no severe rule)._
 >
+> _7 Dec 2026 (22:47) - **Live AI stricter RELEASED TO PROD** (commit
+> `46c1711`): PROD APK bn **263402358** (5c "Duration(seconds: 5)" True)
+> + `livekit_token_worker.js` deployed to livekit-token-worker (no test
+> variables). Ko tested a normal PROD live - no warning, OK. No rules
+> change._
+>
 >
 > _Last checked against the code: 27 Sep 2026 (commit `5955a16`) — fixed
 > the nav-bar description, package list and feature list, and added Sky
@@ -5427,6 +5435,24 @@ Order: L5 -> L-AI -> L1 -> L2/L3/L4 -> (L6).**
   - **Revenue ideas** (Ko: no money for a lawyer now; ads alone aren't
     enough): Fly Class (paid live lessons), passport stamps, Fly Local
     (local shops), direct ads sold to companies.
+  - **Photo posts (Ko, 7 Dec 2026: not built yet, must not look like
+    other apps).** Ideas offered: (1) **Postcard Flip** - tap the photo,
+    it flips; the back has a handwritten-style note / 10 s voice / place
+    stamp; (2) **Mood Glow** - the screen behind the photo glows in the
+    photo's own colours; (3) **Voice Caption**; (4) **Photo Chain** - reply
+    to a photo with a photo; (5) **Paper Plane** post animation; (6)
+    **Time Capsule** (opens on a date, ties to Fly Memories). Basics: 1-10
+    photos (swipe), Fly Lab filters / text / stickers, the existing image
+    AI check + Who can watch, Bunny Storage. Suggested first version =
+    basics + 1 + 2 + 3. Ko to pick; before or after the Play launch is
+    Ko's call (~1-2 weeks of evenings).
+  - **Launch estimate told to Ko (7 Dec 2026):** code left before Play =
+    L4, old Cloudinary posts cleanup (unplayable), server AI re-check on
+    `/upload-image`, Play prep (AAB, size, GPUPixel licence, Data safety)
+    = ~2-3 weeks of evenings; closed test 12 testers x 14 days (can run
+    in parallel); review 3-7 days -> ~5-7 weeks to public. Money: Play
+    $25, Bunny top-ups, maybe Workers Paid $5/month. Ko to start finding
+    the 12 testers now.
   B12. **FIXED on DEV 3 Dec 2026 (01:52 entry).** **Can't change who
       can see a video after posting** (Ko, 3 Dec 00:46) - the audience (Everyone / Friends / Only me) is only picked
       in `upload_screen.dart`; the video's ••• menu has only Delete. Add
