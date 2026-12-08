@@ -126,8 +126,9 @@
 > **Live safety L1-L5 + L-AI all DONE on DEV + PROD.** 8 Dec 00:29:
 > **server AI check on `/upload-image` FIXED on DEV** - see the 8 Dec
 > 00:29 entry (old Cloudinary videos were already hidden on 1 Dec - not
-> a to-do). Next: that to PROD (prod Worker only), then Play prep, then
-> Photo posts (ideas in Future ideas)._
+> a to-do); **on PROD 8 Dec 22:41** (livekit-token-worker deployed, test
+> variable deleted on DEV, a normal PROD picture uploads OK). Next: Play
+> prep, then Photo posts (ideas in Future ideas)._
 > _Latest small update: 1 Oct 2026 — chat photos/voice notes moved from
 > Cloudinary to Bunny Storage; chat streams built once; note on networks
 > that can't reach Firestore; Messenger-style Sent/Delivered/Seen and
@@ -5648,7 +5649,7 @@ firebase_hosting assetlinks.json (redeploy) + Worker ANDROID_SHA256_EXTRA.
     fly-moderation service in the Render dashboard (nothing calls it).
     Server-side video re-check: **done 25 Oct 2026** (dev + prod, see the
     note at the top). Re-check story/profile/chat images on the
-    Worker's `/upload-image`: **done on DEV 8 Dec 2026 (00:29 entry)**. **Launch order agreed with Ko (25 Oct):**
+    Worker's `/upload-image`: **done on DEV + PROD 8 Dec 2026 (00:29 entry)**. **Launch order agreed with Ko (25 Oct):**
     Store blockers first - (1) server-side video re-check DONE, (2) the
     two Worker security holes (`/token` any room, `/call-push` callerId)
     DONE 25 Oct, **(3) Report system DONE (steps 1 + 2 + 3 on dev 26-27 Oct, on prod
